@@ -46,11 +46,6 @@ jobs:
           if ($obs.StatusCode -ne 200) { throw "obs page: $($obs.StatusCode)" }
           Stop-Process -Id $app.Id
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: FAF-Scoreboard
-          path: build/FAF-Scoreboard.exe
-
       - name: Publish as the latest release
         if: github.ref == 'refs/heads/main'
         shell: bash
