@@ -1,0 +1,26 @@
+{
+  "name": "faf-scoreboard",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Remote controlled scoreboard for OBS casts of FAF tournaments: one exe on the streaming PC",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "start": "node server/index.js",
+    "test": "node --test tests/*.test.js",
+    "exe": "node scripts/build-exe.mjs"
+  },
+  "devDependencies": {
+    "@fontsource/barlow-condensed": "^5.1.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "esbuild": "0.21.5",
+    "postject": "1.0.0-alpha.6",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11"
+  }
+}

@@ -1,0 +1,63 @@
+# Builds FAF-Scoreboard.exe on every push to main and puts it on the
+# "latest" release: github.com/Nuggets75/faf-scoreboard/releases/latest
+name: Windows app
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-app
+  cancel-in-progress: true
+
+jobs:
+  exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npm run exe
+
+      - name: Check the exe starts and serves the editor
+        shell: pwsh
+        run: |
+          $env:DATA_DIR = "$env:RUNNER_TEMP\fafsb-data"
+          $app = Start-Process -FilePath build\FAF-Scoreboard.exe -PassThru -NoNewWindow
+          Start-Sleep -Seconds 4
+          $page = Invoke-WebRequest -UseBasicParsing http://localhost:8097/
+          $script = [regex]::Match($page.Content, '/assets/[^"]+\.js').Value
+          if (-not $script) { throw 'editor page has no script' }
+          $js = Invoke-WebRequest -UseBasicParsing ("http://localhost:8097" + $script)
+          if ($js.StatusCode -ne 200) { throw "script: $($js.StatusCode)" }
+          $obs = Invoke-WebRequest -UseBasicParsing http://localhost:8097/obs/test
+          if ($obs.StatusCode -ne 200) { throw "obs page: $($obs.StatusCode)" }
+          Stop-Process -Id $app.Id
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FAF-Scoreboard
+          path: build/FAF-Scoreboard.exe
+
+      - name: Publish as the latest release
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest build/FAF-Scoreboard.exe \
+            --target "$GITHUB_SHA" \
+            --title "FAF Scoreboard" \
+            --notes "Download FAF-Scoreboard.exe and start it on the streaming PC. Built from $(git rev-parse --short HEAD)."
