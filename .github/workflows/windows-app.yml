@@ -18,16 +18,17 @@ jobs:
   exe:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
 
       - run: npm ci
-      - run: npm test
+      # the tests also load the built pages
       - run: npm run build
+      - run: npm test
       - run: npm run exe
 
       - name: Check the exe starts and serves the editor
