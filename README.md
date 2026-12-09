@@ -58,6 +58,43 @@ npm run build
 npm run exe        # build/FAF-Scoreboard.exe
 ```
 
+## Docker
+
+The server also runs as a container, for a server instead of the streaming PC.
+GitHub Actions publishes the newest build from `main`
+(`.github/workflows/docker.yml`):
+
+```
+docker run -d -p 8097:8097 -v faf-data:/data --name faf-scoreboard ghcr.io/nuggets75/faf-scoreboard:latest
+```
+
+Or build it yourself: `docker build -t faf-scoreboard .` and use
+`faf-scoreboard` as the image above.
+
+- `PORT`: port the server listens on (default 8097). Change `-p` to match,
+  e.g. `-e PORT=9000 -p 9000:9000`.
+- `DATA_DIR`: where projects and uploaded files are saved (default `/data`,
+  keep it on a volume). Leave it at `/data` unless it points at a writable
+  mount.
+- A host directory instead of a volume (`-v ./data:/data`) must be writable by
+  the container user (uid 1000): `sudo chown 1000:1000 ./data`.
+
+In a container:
+
+- The server only treats requests from loopback as "this PC". In a container
+  every request arrives over the Docker network, so the project list, rename
+  and delete are unavailable, and "copy editor link" on localhost shows the
+  container's internal address. Open the editor via the server's real address
+  instead.
+- "COPY LINK" for the OBS browser source always gives a `localhost` address.
+  With the container on another machine, use the server's address instead:
+  `http(s)://<server>/obs/<id from the copied link>`.
+- Do not combine `--network host` with a reverse proxy on the same host:
+  everyone would count as local and could list and delete projects.
+- Anyone who can reach the server can create projects and upload files. On a
+  public server put it behind a firewall/VPN or an authenticating reverse
+  proxy.
+
 ## Develop
 
 ```

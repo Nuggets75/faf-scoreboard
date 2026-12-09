@@ -1,0 +1,97 @@
+# Tests the code, builds the container image, smoke tests it and publishes
+# it to ghcr.io/<owner>/faf-scoreboard from main.
+name: Container image
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: container-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+
+      - uses: docker/setup-buildx-action@v3
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha
+            type=ref,event=branch
+            type=ref,event=pr
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: |
+            ${{ steps.meta.outputs.tags }}
+            faf-scoreboard:ci
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test
+        run: |
+          trap 'docker rm -f smoke >/dev/null 2>&1; docker volume rm -f fafsb-smoke >/dev/null 2>&1' EXIT
+          docker run -d --name smoke -p 8097:8097 -v fafsb-smoke:/data faf-scoreboard:ci
+          fail() { echo "::error::$1"; docker logs smoke; exit 1; }
+          ok=
+          for i in $(seq 1 60); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' smoke)" = healthy ] && { ok=1; break; }
+            sleep 1
+          done
+          [ -n "$ok" ] || fail "container did not become healthy"
+          curl -fsS http://127.0.0.1:8097/ > index.out || fail "GET / failed"
+          asset=$(grep -oE '/assets/[^"]+\.js' index.out | head -n1 || true)
+          [ -n "$asset" ] || fail "no /assets/*.js in index.html"
+          curl -fsS -o /dev/null "http://127.0.0.1:8097$asset" || fail "asset $asset failed"
+          curl -fsS -o /dev/null http://127.0.0.1:8097/obs/test || fail "/obs/test failed"
+          id=smoketest0123456789abcdef
+          curl -fsS -X POST -H 'Content-Type: application/json' \
+            -d "{\"id\":\"$id\",\"state\":{\"v\":1,\"layouts\":{}}}" \
+            http://127.0.0.1:8097/api/projects > create.out || fail "creating a project failed"
+          grep -q "\"id\":\"$id\"" create.out || fail "unexpected create response: $(cat create.out)"
+          embed=$(grep -oE '"embedId":"[A-Za-z0-9]+"' create.out | cut -d'"' -f4 || true)
+          [ -n "$embed" ] || fail "no embedId in create response: $(cat create.out)"
+          curl -fsS "http://127.0.0.1:8097/api/obs/$embed" > obs.out || fail "project not readable after create"
+          grep -q '"pub"' obs.out || fail "unexpected obs response: $(cat obs.out)"
+          echo "smoke test passed"
+
+      - name: Log in to ghcr.io
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push image
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: docker push --all-tags "ghcr.io/${GITHUB_REPOSITORY,,}"
