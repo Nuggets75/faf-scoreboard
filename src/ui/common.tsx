@@ -6,11 +6,13 @@ import { Caret, Close, SyncIcon } from './icons';
 import { cleanHexInput, hexValue } from '../model/model';
 
 export interface PickerRequest {
-  anchor: DOMRect;
+  key: string;                                // the same key again closes it
+  anchorEl: HTMLElement;                      // the swatch it opened from
   value: ColorRef | null;
   links?: { id: string; label: string }[];   // colour fields this colour may follow
   allowNone?: boolean;
   onPick: (v: ColorRef | null) => void;
+  onCustom: () => void;                       // the pencil: type a code in the row's own field
 }
 
 export interface Ctx {
@@ -23,13 +25,16 @@ export interface Ctx {
   closeDetails: (elementId: string) => void;
   selected: string | null;
   select: (id: string | null) => void;
+  // a click on an element: selects it and opens its details, or, when it is
+  // the selected one already, deselects it and closes them
+  toggleElement: (id: string) => void;
   eraser: boolean;
   setEraser: (on: boolean) => void;
   hoverField: string | null;
   setHoverField: (id: string | null) => void;
   confirm: (message: ReactNode, onYes: () => void, yes?: string) => void;
   toast: (msg: string, bad?: boolean) => void;
-  picker: (req: PickerRequest) => void;
+  picker: (req: PickerRequest | null) => void;
   dialog: (d: ReactNode | null) => void;
 }
 
@@ -43,14 +48,28 @@ export function useEditor(): Ctx {
 
 // ------------------------------------------------------------ windows
 
-// A floating panel, dragged by its title bar.
+// Stacking: a window that opens, is clicked or is raised goes on top of the
+// others. Modal dialogs stay above every normal window.
+let topZ = 100;
+export function nextZ(): number {
+  topZ += 1;
+  return topZ;
+}
+const MODAL_Z = 100000;
+
+// A floating panel, dragged by its title bar. `raise` changing brings it to the top.
 export function Window(props: {
   title: ReactNode; x: number; y: number; onMove?: (x: number, y: number) => void; onClose?: () => void;
   children: ReactNode; width?: number; modal?: boolean; head?: ReactNode; className?: string; testId?: string;
+  raise?: number; onActivate?: () => void;
 }) {
   const [pos, setPos] = useState({ x: props.x, y: props.y });
+  const [z, setZ] = useState(() => nextZ());
   const drag = useRef<{ dx: number; dy: number } | null>(null);
   useEffect(() => setPos({ x: props.x, y: props.y }), [props.x, props.y]);
+  useEffect(() => {
+    if (props.raise) setZ(nextZ());
+  }, [props.raise]);
   function down(e: React.PointerEvent) {
     if ((e.target as HTMLElement).closest('button, input, select')) return;
     drag.current = { dx: e.clientX - pos.x, dy: e.clientY - pos.y };
@@ -66,7 +85,11 @@ export function Window(props: {
   }
   return (
     <div className={'window' + (props.modal ? ' modal' : '') + (props.className ? ' ' + props.className : '')}
-      style={{ left: pos.x, top: pos.y, width: props.width }} data-testid={props.testId}>
+      style={{ left: pos.x, top: pos.y, width: props.width, zIndex: z + (props.modal ? MODAL_Z : 0) }} data-testid={props.testId}
+      onPointerDownCapture={() => {
+        setZ(nextZ());
+        if (props.onActivate) props.onActivate();
+      }}>
       <div className="win-head" onPointerDown={down} onPointerMove={move} onPointerUp={up}>
         <span className="grow">{props.title}</span>
         {props.head}
@@ -79,9 +102,10 @@ export function Window(props: {
 
 // ------------------------------------------------------------ sync button
 
-// Lit while the param follows the field's shared value. Unlit: the top half
-// pushes this element's value to every synced element (and links it), the
-// bottom half takes their value. Lit: a click unlinks it.
+// Lit (white) while the param follows the field's shared value; a click
+// unlinks it. Unlit (grey): the top left half, arrow down, takes the synced
+// value (downstream); the bottom right half, arrow up, gives this value to
+// every synced instance (upstream). Both link it.
 export function SyncButton(props: { synced: boolean; locked?: boolean; onUp: () => void; onDown: () => void; onUnsync: () => void; name: string }) {
   if (props.locked) {
     return <span className="sync locked" title={'Set when the field was created; the same for every team'}><SyncIcon /></span>;
@@ -96,10 +120,10 @@ export function SyncButton(props: { synced: boolean; locked?: boolean; onUp: () 
   return (
     <span className="sync off">
       <SyncIcon />
-      <button className="half top" style={{ background: 'none', border: 0, cursor: 'pointer' }}
-        title={'Upstream: give this ' + props.name.toLowerCase() + ' to every synced instance of this field, and link it'} onClick={props.onUp} />
-      <button className="half bottom" style={{ background: 'none', border: 0, cursor: 'pointer' }}
+      <button className="half down" data-testid="sync-down"
         title={'Downstream: take the ' + props.name.toLowerCase() + ' of the synced instances, and link it'} onClick={props.onDown} />
+      <button className="half up" data-testid="sync-up"
+        title={'Upstream: give this ' + props.name.toLowerCase() + ' to every synced instance of this field, and link it'} onClick={props.onUp} />
     </span>
   );
 }

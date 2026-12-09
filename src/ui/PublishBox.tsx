@@ -1,4 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { linkBase, linkInfo } from '../sync/project';
+import type { LinkInfo } from '../sync/project';
 import { useEditor } from './common';
 import { Close, Link, Lock, UploadArrow } from './icons';
 
@@ -32,10 +34,17 @@ export function PublishBox() {
   const [busy, setBusy] = useState(false);
   const [pw, setPw] = useState('');
   const [copied, setCopied] = useState<'' | 'editor' | 'obs'>('');
+  const [info, setInfo] = useState<LinkInfo | null>(null);
+  useEffect(() => {
+    linkInfo().then(setInfo);
+  }, []);
   const unpublished = project.unpublished(layoutId);
   const hasPassword = project.hasPassword;
-  // OBS runs on the streaming PC, the one running FAF Scoreboard
-  const obsUrl = project.embedId ? 'http://localhost:' + (location.port || '80') + '/obs/' + project.embedId : '';
+  const base = linkBase(info);
+  const obsUrl = project.embedId ? base + '/obs/' + project.embedId : '';
+  // the links point at the public IP this PC was found to have
+  const viaPublicIp = !!info && info.desktop && !info.fixed && !!info.publicUrl && base === info.publicUrl;
+  const lanOnly = !!info && info.desktop && info.host && !info.publicUrl;
 
   async function push() {
     if (busy) return;
@@ -45,21 +54,8 @@ export function PublishBox() {
     if (ok) ctx.toast('Pushed to the stream');
   }
 
-  // Opened on the streaming PC itself, the editor link gets the PC's network
-  // address, so it works on other PCs too. OBS runs on the streaming PC:
-  // this address is right for it.
-  async function editorOrigin(): Promise<string> {
-    if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) return location.origin;
-    try {
-      const info = await (await fetch('/api/info')).json();
-      return info.lan && info.lan.length ? info.lan[0] : location.origin;
-    } catch (e) {
-      return location.origin;
-    }
-  }
-
   async function copy(which: 'editor' | 'obs') {
-    const url = which === 'editor' ? (await editorOrigin()) + '/p/' + project.id : obsUrl;
+    const url = which === 'editor' ? base + '/p/' + project.id : obsUrl;
     if (await copyText(url)) {
       setCopied(which);
       window.setTimeout(() => setCopied(''), 1500);
@@ -110,6 +106,16 @@ export function PublishBox() {
         <input className="in url" readOnly value={obsUrl}
           onFocus={(e) => e.target.select()} data-testid="obs-url"
           title={'Browser source size: ' + ctx.s.viewport.w + ' x ' + ctx.s.viewport.h} />
+        {viaPublicIp && (
+          <div className="link-note" data-testid="link-note">
+            The links use your public IP. TCP port {new URL(base).port || '80'} must be forwarded on your router to this PC.
+          </div>
+        )}
+        {lanOnly && (
+          <div className="link-note" data-testid="link-note">
+            Your public IP could not be found: these links only work in your own network.
+          </div>
+        )}
       </div>
     </div>
   );

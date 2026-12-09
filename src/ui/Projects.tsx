@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { createProject, listProjects } from '../sync/project';
-import type { ProjectInfo } from '../sync/project';
-import { useEditor, Window } from './common';
+import { createProject, forgetProject, linkInfo, listProjects, recentProjects, tokenKey } from '../sync/project';
+import type { LinkInfo, ProjectInfo } from '../sync/project';
+import { useEditor } from './common';
 import { Pencil, Plus, Trash } from './icons';
 
 function when(t: number): string {
@@ -10,44 +10,58 @@ function when(t: number): string {
   return d.toLocaleDateString(undefined, { day: '2-digit', month: '2-digit', year: 'numeric' });
 }
 
-// The projects on the streaming PC: open, rename, delete, start a new one.
-// Only shown on that PC.
-export function ProjectsButton() {
-  const { project } = useEditor();
-  const [open, setOpen] = useState(false);
-  if (!project.host) return null;
-  return (
-    <>
-      <button className="tool tool-btn" onClick={() => setOpen(!open)} data-testid="projects">Projects</button>
-      {open && <ProjectsWindow onClose={() => setOpen(false)} />}
-    </>
-  );
+function token(id: string): string {
+  try {
+    return localStorage.getItem(tokenKey(id)) || '';
+  } catch (e) {
+    return '';
+  }
 }
 
-function ProjectsWindow(props: { onClose: () => void }) {
+// The project overview inside the layout manager. On the PC running the app:
+// every project on it. Anywhere else: the projects opened in this browser.
+export function ProjectList() {
   const ctx = useEditor();
-  const [list, setList] = useState<ProjectInfo[]>([]);
+  const { project } = ctx;
+  const [info, setInfo] = useState<LinkInfo | null>(null);
+  const [items, setItems] = useState<ProjectInfo[]>([]);
   const [editing, setEditing] = useState<{ id: string; name: string } | null>(null);
 
   async function reload() {
-    setList((await listProjects()) || []);
+    const i = await linkInfo();
+    setInfo(i);
+    const all = i.host ? await listProjects() : null;
+    setItems(all || recentProjects());
   }
   useEffect(() => {
     reload();
-  }, []);
+  }, [project.name]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // a PC reaching someone else's app cannot delete that PC's projects
+  const canDelete = !!info && (info.host || !info.desktop);
 
   async function rename() {
     if (!editing) return;
     const name = editing.name.trim();
+    const id = editing.id;
     setEditing(null);
     if (!name) return;
-    await fetch('/api/p/' + editing.id + '/name', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
+    const ok = id === project.id ? await project.rename(name)
+      : (await fetch('/api/p/' + id + '/name', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Editor-Token': token(id) }, body: JSON.stringify({ name }),
+      })).ok;
+    if (!ok) ctx.toast('Not renamed', true);
     reload();
   }
 
   async function remove(p: ProjectInfo) {
-    await fetch('/api/p/' + p.id, { method: 'DELETE' });
-    if (p.id === ctx.project.id) location.href = '/';
+    const res = await fetch('/api/p/' + p.id, { method: 'DELETE', headers: { 'X-Editor-Token': token(p.id) } });
+    if (!res.ok && res.status !== 404) {
+      ctx.toast('Not deleted', true);
+      return;
+    }
+    forgetProject(p.id);
+    if (p.id === project.id) location.href = '/';
     else reload();
   }
 
@@ -60,30 +74,35 @@ function ProjectsWindow(props: { onClose: () => void }) {
   }
 
   return (
-    <Window title="Projects" x={300} y={70} width={380} onClose={props.onClose} className="manage" testId="projects-window">
+    <div className="project-list" data-testid="project-list">
       <div className="layout-list">
-        {list.map((p) => (
-          <div key={p.id} className={'layout-line' + (p.id === ctx.project.id ? ' on' : '')} data-testid="project-line">
-            {editing && editing.id === p.id ? (
-              <input className="in" autoFocus value={editing.name} maxLength={60} data-testid="project-name"
-                onChange={(e) => setEditing({ id: p.id, name: e.target.value })} onBlur={rename}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') rename();
-                  if (e.key === 'Escape') setEditing(null);
-                }} />
-            ) : (
-              <a className="name" href={'/p/' + p.id} title="Open">{p.name}</a>
-            )}
-            <span className="when">{when(p.lastUsed)}</span>
-            <button className="icon-btn" title="Rename" onClick={() => setEditing({ id: p.id, name: p.name })} data-testid="rename-project"><Pencil size={16} /></button>
-            <button className="icon-btn" title="Delete" data-testid="delete-project"
-              onClick={() => ctx.confirm(<>Delete the project {p.name}?<br />Its layouts, score sets and uploaded files are deleted, and its OBS link stops working.</>, () => remove(p))}>
-              <Trash size={17} />
-            </button>
-          </div>
-        ))}
+        {items.map((p) => {
+          const name = p.id === project.id && project.name ? project.name : p.name;
+          return (
+            <div key={p.id} className={'layout-line' + (p.id === project.id ? ' on' : '')} data-testid="project-line">
+              {editing && editing.id === p.id ? (
+                <input className="in" autoFocus value={editing.name} maxLength={60} data-testid="project-name"
+                  onChange={(e) => setEditing({ id: p.id, name: e.target.value })} onBlur={rename}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') rename();
+                    if (e.key === 'Escape') setEditing(null);
+                  }} />
+              ) : (
+                <a className="name" href={'/p/' + p.id} title="Open">{name || 'Project'}</a>
+              )}
+              <span className="when">{when(p.lastUsed)}</span>
+              <button className="icon-btn" title="Rename" onClick={() => setEditing({ id: p.id, name: name || '' })} data-testid="rename-project"><Pencil size={16} /></button>
+              {canDelete && (
+                <button className="icon-btn" title="Delete" data-testid="delete-project"
+                  onClick={() => ctx.confirm(<>Delete the project {name}?<br />Its layouts, score sets and uploaded files are deleted, and its OBS link stops working.</>, () => remove(p))}>
+                  <Trash size={17} />
+                </button>
+              )}
+            </div>
+          );
+        })}
       </div>
       <button className="btn center new-layout" onClick={create} data-testid="new-project">NEW PROJECT <Plus /></button>
-    </Window>
+    </div>
   );
 }

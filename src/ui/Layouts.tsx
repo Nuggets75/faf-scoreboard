@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { deleteLayout, duplicateLayout, newLayout, renameLayout } from '../model/actions';
 import { list } from '../model/model';
 import { useEditor, Window } from './common';
-import { Copy, Pages, Pencil, Plus, Trash } from './icons';
+import { Copy, Pencil, Plus, Suitcase, Trash } from './icons';
+import { ProjectList } from './Projects';
 
 // The layout tabs under the viewport. Switching shows another layout here
 // only: the stream keeps the pushed one until the next push.
@@ -12,8 +13,8 @@ export function LayoutTabs() {
   const [manage, setManage] = useState(false);
   return (
     <div className="layout-bar">
-      <button className={'layout-tab pages' + (manage ? ' on' : '')} title="Manage layouts" onClick={() => setManage(!manage)} data-testid="manage-layouts">
-        <Pages />
+      <button className={'layout-manager-btn' + (manage ? ' on' : '')} title="Manage layouts and projects" onClick={() => setManage(!manage)} data-testid="manage-layouts">
+        <Suitcase size={22} />
       </button>
       {list(s.layouts).map((l) => (
         <button key={l.id} className={'layout-tab' + (l.id === layoutId ? ' on' : '')} onClick={() => setLayoutId(l.id)} data-testid="layout-tab">
@@ -51,7 +52,11 @@ function ManageLayouts(props: { onClose: () => void }) {
   }
 
   return (
-    <Window title="Manage Layouts" x={830} y={Math.max(60, window.innerHeight - 310)} width={262} onClose={props.onClose} className="manage center-title" testId="manage-window">
+    <Window title="Manage Layouts" x={Math.max(10, Math.round(window.innerWidth / 2 - 330))} y={Math.max(40, window.innerHeight - 560)} width={330}
+      onClose={props.onClose} className="manage center-title" testId="manage-window">
+      <div className="manage-sub">Projects</div>
+      <ProjectList />
+      <div className="manage-sub">Layouts of this project</div>
       <div className="layout-list">
         {layouts.map((l) => (
           <div key={l.id} className={'layout-line' + (l.id === layoutId ? ' on' : '')} data-testid="layout-line">

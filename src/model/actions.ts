@@ -48,10 +48,16 @@ function dropElements(s: State, match: (e: Element) => boolean): Op[] {
   return ops;
 }
 
+// The teams after it move up a number (Team 3 becomes Team 2): no gaps. Their
+// elements, routing and names follow, as they hang on the team, not its number.
 export function deleteTeam(s: State, teamId: string): Op[] {
   const ops = dropElements(s, (e) => e.teamId === teamId);
   ops.push({ p: ['teams', 'byId', teamId] });
-  ops.push({ p: ['teams', 'order'], v: ids(s.teams).filter((id) => id !== teamId) });
+  const rest = list(s.teams).filter((t) => t.id !== teamId).sort((a, b) => a.n - b.n);
+  rest.forEach((t, i) => {
+    if (t.n !== i + 1) ops.push({ p: ['teams', 'byId', t.id, 'n'], v: i + 1 });
+  });
+  ops.push({ p: ['teams', 'order'], v: rest.map((t) => t.id) });
   if (s.routing[teamId] !== undefined) ops.push({ p: ['routing', teamId] });
   return ops;
 }
@@ -265,8 +271,17 @@ export function setValue(setId: string, fieldId: string, value: ScoreValue): Op[
   return [{ p: ['sets', 'byId', setId, 'values', fieldId], v: value }];
 }
 
-export function route(teamId: string, setId: string | null): Op[] {
-  return setId ? [{ p: ['routing', teamId], v: setId }] : [{ p: ['routing', teamId] }];
+// A score set fills one team at a time: picking one that another team shows
+// swaps the two teams' sets.
+export function route(s: State, teamId: string, setId: string | null): Op[] {
+  if (!setId) return [{ p: ['routing', teamId] }];
+  const ops: Op[] = [{ p: ['routing', teamId], v: setId }];
+  const mine = s.routing[teamId];
+  for (const other of Object.keys(s.routing)) {
+    if (other === teamId || s.routing[other] !== setId) continue;
+    ops.push(mine && s.sets.byId[mine] ? { p: ['routing', other], v: mine } : { p: ['routing', other] });
+  }
+  return ops;
 }
 
 export function setAText(fieldId: string, text: string): Op[] {
@@ -285,10 +300,6 @@ export function addAsset(a: Asset): Op[] {
 
 export function addFont(s: State, font: FontEntry): Op[] {
   return [{ p: ['fonts', 'byId', font.id], v: font }, { p: ['fonts', 'order'], v: ids(s.fonts).concat([font.id]) }];
-}
-
-export function reorderFonts(order: string[]): Op[] {
-  return [{ p: ['fonts', 'order'], v: order }];
 }
 
 export function deleteFont(s: State, fontId: string): Op[] {

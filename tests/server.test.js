@@ -12,6 +12,18 @@ const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'fafsb-'));
 const PORT = 18000 + Math.floor(Math.random() * 2000);
 const BASE = 'http://127.0.0.1:' + PORT;
 
+// a project saved by the first version: folder <id>, files <assetId> + .type
+const OLD = 'oldlayoutproject0001';
+const OLD_PNG = Buffer.from('89504E470D0A1A0A0000000D49484452000000010000000108060000001F15C4890000000D4944415478DA63F8FFFF3F0005FE02FEA7D6A4D00000000049454E44AE426082', 'hex');
+fs.mkdirSync(path.join(DATA, 'projects', OLD, 'assets'), { recursive: true });
+fs.writeFileSync(path.join(DATA, 'projects', OLD, 'assets', 'abc123xy'), OLD_PNG);
+fs.writeFileSync(path.join(DATA, 'projects', OLD, 'assets', 'abc123xy.type'), 'image/png');
+fs.writeFileSync(path.join(DATA, 'projects', OLD, 'project.json'), JSON.stringify({
+  id: OLD, name: 'Old: Cup?', embedId: 'oldembed0001', created: 1, lastUsed: 2, pass: null, rev: 3,
+  draft: { v: 1, layouts: { byId: {}, order: [] }, assets: { abc123xy: { id: 'abc123xy', kind: 'image', name: 'ZLO logo.png', mime: 'image/png' } } },
+  published: null,
+}));
+
 let server;
 test.before(async () => {
   server = spawn(process.execPath, [path.join(ROOT, 'server/index.js')], {
@@ -88,6 +100,18 @@ async function events(url, until, ms = 3000) {
   return { status: res.status, out };
 }
 
+test('projects saved by the first version are moved to named folders', async () => {
+  const folder = path.join(DATA, 'projects', 'Old Cup');
+  assert.equal(fs.existsSync(path.join(DATA, 'projects', OLD)), false);
+  const saved = fs.readFileSync(path.join(folder, 'project.json'), 'utf8');
+  assert.match(saved, /\n  "id": "oldlayoutproject0001",\n/);
+  assert.deepEqual(JSON.parse(saved).files, { abc123xy: { file: 'ZLO logo.png', mime: 'image/png' } });
+  assert.deepEqual(fs.readdirSync(path.join(folder, 'assets')), ['ZLO logo.png']);
+  const r = await fetch(BASE + '/a/oldembed0001/abc123xy');
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('content-type'), 'image/png');
+});
+
 test('create, edit, publish, OBS', async () => {
   const id = 'abcdefghijklmnop1234';
   let r = await post('/api/projects', { id, state: state() });
@@ -150,9 +174,16 @@ test('uploads: images and fonts only, served safely', async () => {
   const id = 'uploadprojectabcdefg';
   const { embedId } = await (await post('/api/projects', { id, state: state() })).json();
   const png = Buffer.from('89504E470D0A1A0A0000000D49484452000000010000000108060000001F15C4890000000D4944415478DA63F8FFFF3F0005FE02FEA7D6A4D00000000049454E44AE426082', 'hex');
-  let r = await fetch(BASE + '/api/p/' + id + '/assets/img00001', { method: 'POST', body: png, headers: { 'X-Name': 'logo.png' } });
+  let r = await fetch(BASE + '/api/p/' + id + '/assets/img00001', { method: 'POST', body: png, headers: { 'X-Name': encodeURIComponent('Zlö logo.PNG') } });
   assert.equal(r.status, 200);
   assert.equal((await r.json()).kind, 'image');
+  // kept under its own name, as what it really is; the same name again gets a number
+  r = await fetch(BASE + '/api/p/' + id + '/assets/img00002', { method: 'POST', body: png, headers: { 'X-Name': encodeURIComponent('Zlö logo.jpg') } });
+  assert.equal(r.status, 200);
+  // the project's folder: the one whose project.json has this id
+  const folder = fs.readdirSync(path.join(DATA, 'projects')).map((d) => path.join(DATA, 'projects', d))
+    .find((d) => JSON.parse(fs.readFileSync(path.join(d, 'project.json'), 'utf8')).id === id);
+  assert.deepEqual(fs.readdirSync(path.join(folder, 'assets')).sort(), ['Zlö logo-2.png', 'Zlö logo.png'].sort());
   r = await fetch(BASE + '/a/' + embedId + '/img00001');
   assert.equal(r.status, 200);
   assert.equal(r.headers.get('content-type'), 'image/png');
@@ -171,25 +202,32 @@ test('pages', async () => {
   }
 });
 
-test('project list, rename, delete: only on this PC', async () => {
+test('project folders follow the name; a server has no project list', async () => {
+  const dirs = () => fs.readdirSync(path.join(DATA, 'projects'));
   const id = 'listprojectabcdefgh1';
   await post('/api/projects', { id, state: state() });
-  let list = (await (await fetch(BASE + '/api/projects')).json()).projects;
-  const mine = list.find((p) => p.id === id);
-  assert.match(mine.name, /^Project \d+$/);
-  // names count up: no two projects share "Project n"
-  assert.equal(new Set(list.map((p) => p.name)).size, list.length);
-  assert.equal((await post('/api/p/' + id + '/name', { name: 'LOTS 2026' })).status, 200);
-  list = (await (await fetch(BASE + '/api/projects')).json()).projects;
-  assert.equal(list.find((p) => p.id === id).name, 'LOTS 2026');
-  // from another PC on the network: refused
-  const lan = Object.values(os.networkInterfaces()).flat().find((a) => a && a.family === 'IPv4' && !a.internal);
-  if (lan) {
-    const r = await fetch('http://' + lan.address + ':' + PORT + '/api/projects');
-    assert.equal(r.status, 403);
-    assert.equal((await fetch('http://' + lan.address + ':' + PORT + '/api/p/' + id, { method: 'DELETE' })).status, 403);
-  }
+  // new projects are Project 1, Project 2...: no two share a name
+  const named = dirs().filter((d) => /^Project \d+$/.test(d));
+  assert.ok(named.length >= 1);
+  // the list is only for the PC running the app: on a server every
+  // request behind a reverse proxy would come from this machine
+  assert.equal((await fetch(BASE + '/api/projects')).status, 403);
+  assert.equal((await post('/api/p/' + id + '/name', { name: 'LOTS 2026: Finals?' })).status, 200);
+  assert.equal(fs.existsSync(path.join(DATA, 'projects', 'LOTS 2026 Finals', 'project.json')), true);
+  // a second project with the same name gets its own folder
+  const id2 = 'listprojectabcdefgh2';
+  await post('/api/projects', { id: id2, state: state() });
+  await post('/api/p/' + id2 + '/name', { name: 'LOTS 2026 Finals' });
+  assert.equal(fs.existsSync(path.join(DATA, 'projects', 'LOTS 2026 Finals-2', 'project.json')), true);
+  // on a server whoever can edit a project can delete it
   assert.equal((await fetch(BASE + '/api/p/' + id, { method: 'DELETE' })).status, 200);
   assert.equal((await (await fetch(BASE + '/api/p/' + id + '/meta')).json()).exists, false);
-  assert.equal(fs.existsSync(path.join(DATA, 'projects', id)), false);
+  assert.equal(fs.existsSync(path.join(DATA, 'projects', 'LOTS 2026 Finals')), false);
+});
+
+test('link info', async () => {
+  const info = await (await fetch(BASE + '/api/info')).json();
+  assert.equal(info.desktop, false);
+  assert.equal(info.host, false);
+  assert.equal(info.publicUrl, '');
 });

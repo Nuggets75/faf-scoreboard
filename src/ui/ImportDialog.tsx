@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { applyOps } from '../../shared/ops.js';
 import { addField, addSet, addTeam, renameSet, route, setAText, setValue } from '../model/actions';
-import { fieldLabel, list, uniqueName } from '../model/model';
+import { fieldLabel, list, plural, uniqueName } from '../model/model';
 import type { FieldDef, FieldType, Op, State } from '../model/types';
 import { Select, useEditor, Window } from './common';
 
@@ -10,12 +10,15 @@ interface ImportMatch {
   id: string; stage: string; round: number; label: string; team1: string | null; team2: string | null;
   score1: number | null; score2: number | null; bo: number | null; winner: string | null; state: string;
 }
-interface ImportData { source: string; name: string; url: string; type: string; rounds: number; teams: ImportTeam[]; matches: ImportMatch[] }
+interface ImportData {
+  source: string; name: string; url: string; type: string; rounds: number; teams: ImportTeam[]; matches: ImportMatch[];
+  players?: { id: string; name: string }[];
+}
 
 const KEY_STORE = 'fafsb-challonge-key';
 const NEW = '__new__';
 
-type RowKey = 'names' | 'players' | 'score' | 'bestof' | 'swiss' | 'tname' | 'round';
+type RowKey = 'names' | 'score' | 'bestof' | 'swiss' | 'tname' | 'round';
 interface Row { on: boolean; target: string }
 
 function readKey(): string {
@@ -55,7 +58,7 @@ export function ImportDialog(props: { onClose: () => void }) {
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.error || 'Import failed (' + res.status + ')');
-      if (!body.teams || !body.teams.length) throw new Error('The tournament has no teams yet.');
+      if (!(body.teams && body.teams.length) && !(body.players && body.players.length)) throw new Error('The tournament has no teams or players yet.');
       setData(body);
     } catch (e) {
       setErr((e as Error).message);
@@ -103,9 +106,31 @@ function matchBo(m: ImportMatch): number | null {
   return top > 1 ? top * 2 - 1 : null;
 }
 
+// A field's size, asked for like when a CScore is created by hand.
+interface Size { elements: number; variants: number }
+
+function SizeInputs(props: { size: Size; onChange: (s: Size) => void; testId: string }) {
+  const num = (v: string, lo: number, hi: number) => Math.max(lo, Math.min(hi, Number(v.replace(/\D/g, '')) || lo));
+  return (
+    <div className="vmaps" data-testid={props.testId}>
+      <label className="vmap">Elements ("rounds")
+        <input className="in small" value={props.size.elements} onChange={(e) => props.onChange({ ...props.size, elements: num(e.target.value, 1, 30) })} />
+      </label>
+      <label className="vmap">Variants ("outcomes")
+        <input className="in small" value={props.size.variants} onChange={(e) => props.onChange({ ...props.size, variants: num(e.target.value, 2, 12) })} />
+      </label>
+    </div>
+  );
+}
+
 function Mapping(props: { data: ImportData; onDone: (msg: string) => void; onBack: () => void }) {
   const { s, apply } = useEditor();
-  const { data } = props;
+  const players = props.data.players || [];
+  // a field of single players, no teams yet: the players can be the teams
+  const [asTeams, setAsTeams] = useState(props.data.teams.length === 0 && players.length > 0);
+  const data: ImportData = asTeams
+    ? { ...props.data, teams: players.map((p, i) => ({ id: p.id, name: p.name, seed: i + 1, players: [p.name] })) }
+    : props.data;
   const teamName: Record<string, string> = {};
   for (const t of data.teams) teamName[t.id] = t.name;
 
@@ -127,7 +152,12 @@ function Mapping(props: { data: ImportData; onDone: (msg: string) => void; onBac
   const [bo, setBo] = useState<number>(() => (match && matchBo(match)) || bos[bos.length - 1] || 3);
   const swissMatches = data.matches.filter((m) => m.stage === 'swiss');
   const rounds = data.rounds || swissMatches.reduce((a, m) => Math.max(a, m.round), 0);
-  const hasPlayers = data.teams.some((t) => t.players.length > 0 && t.players.join(', ') !== t.name);
+  const [bestSize, setBestSize] = useState<Size>({ elements: Math.ceil(bo / 2), variants: 2 });
+  const [swissSize, setSwissSize] = useState<Size>({ elements: Math.max(1, rounds), variants: 4 });
+  // players of a team, each into a field of its own (Player 1, Player 2...)
+  const maxPlayers = asTeams ? 0 : data.teams.reduce((a, t) => Math.max(a, t.players.length), 0);
+  const playerRowsWanted = data.teams.some((t) => t.players.length > 1 || (t.players.length === 1 && t.players[0] !== t.name)) ? maxPlayers : 0;
+  const [playerRows, setPlayerRows] = useState<Row[]>(() => Array.from({ length: playerRowsWanted }, () => ({ on: false, target: NEW })));
   const hasScores = data.matches.some((m) => m.score1 !== null || m.score2 !== null);
 
   const byType = (types: FieldType[]) => list(s.fields).filter((f) => types.indexOf(f.type) >= 0);
@@ -138,7 +168,6 @@ function Mapping(props: { data: ImportData; onDone: (msg: string) => void; onBac
 
   const [rows, setRows] = useState<Record<RowKey, Row>>(() => ({
     names: { on: true, target: firstOf(['text']) },
-    players: { on: false, target: NEW },
     score: { on: hasScores, target: firstOf(['score']) },
     bestof: { on: false, target: NEW },
     swiss: { on: swissMatches.length > 0, target: NEW },
@@ -192,10 +221,16 @@ function Mapping(props: { data: ImportData; onDone: (msg: string) => void; onBac
       return w.fields.byId[ops[0].p[2]];
     };
     const fNames = field('names', 'text');
-    const fPlayers = hasPlayers ? field('players', 'text') : null;
+    const fPlayers: (FieldDef | null)[] = playerRows.slice(0, playerRowsWanted).map((r) => {
+      if (!r.on) return null;
+      if (r.target !== NEW && w.fields.byId[r.target]) return w.fields.byId[r.target];
+      const ops = addField(w, 'text');
+      go(ops);
+      return w.fields.byId[ops[0].p[2]];
+    });
     const fScore = hasScores ? field('score', 'score') : null;
-    const fBest = field('bestof', 'cscore', { elements: Math.ceil(bo / 2), variants: 2 });
-    const fSwiss = swissMatches.length ? field('swiss', 'cscore', { elements: Math.max(1, rounds), variants: 4 }) : null;
+    const fBest = field('bestof', 'cscore', bestSize);
+    const fSwiss = swissMatches.length ? field('swiss', 'cscore', swissSize) : null;
     const fName = field('tname', 'atext');
     const fRound = match ? field('round', 'atext') : null;
 
@@ -219,7 +254,9 @@ function Mapping(props: { data: ImportData; onDone: (msg: string) => void; onBac
       }
       setOf[t.id] = set.id;
       if (fNames) go(setValue(set.id, fNames.id, t.name));
-      if (fPlayers) go(setValue(set.id, fPlayers.id, t.players.join(', ')));
+      fPlayers.forEach((f, i) => {
+        if (f) go(setValue(set.id, f.id, t.players[i] || ''));
+      });
       const inMatch = match && (match.team1 === t.id || match.team2 === t.id);
       const won = inMatch && match ? wins(match, t.id) : 0;
       // a numeric score, or wins as filled elements of a counter
@@ -255,8 +292,8 @@ function Mapping(props: { data: ImportData; onDone: (msg: string) => void; onBac
     if (doRoute && match && match.team1 && match.team2 && setOf[match.team1] && setOf[match.team2]) {
       while (list(w.teams).length < 2) go(addTeam(w));
       const teams = list(w.teams);
-      go(route(teams[0].id, setOf[match.team1]));
-      go(route(teams[1].id, setOf[match.team2]));
+      go(route(w, teams[0].id, setOf[match.team1]));
+      go(route(w, teams[1].id, setOf[match.team2]));
     }
     if (all.length) apply(all);
     props.onDone('Imported: ' + created + ' score set' + (created === 1 ? '' : 's') + ' created' + (updated ? ', ' + updated + ' updated' : ''));
@@ -271,9 +308,17 @@ function Mapping(props: { data: ImportData; onDone: (msg: string) => void; onBac
   return (
     <div className="form-col" data-testid="import-mapping">
       <div className="imp-head">
-        <span className="grow"><b>{data.name}</b><br /><span className="note">{data.teams.length} teams, {data.matches.length} matches{rounds ? ', ' + rounds + ' swiss rounds' : ''}</span></span>
+        <span className="grow"><b>{data.name}</b><br /><span className="note">{plural(data.teams.length, 'team', 'teams')}, {plural(data.matches.length, 'match', 'matches')}{rounds ? ', ' + plural(rounds, 'swiss round', 'swiss rounds') : ''}</span></span>
         <button className="btn" onClick={props.onBack}>BACK</button>
       </div>
+
+      {players.length > 0 && props.data.teams.length === 0 && (
+        <div className="pick" data-testid="import-players-as-teams">
+          <input type="checkbox" checked={asTeams} onChange={(e) => setAsTeams(e.target.checked)} />
+          <span>No teams yet: import the {players.length} players as teams (1v1)</span>
+          <span />
+        </div>
+      )}
 
       <h4>Match</h4>
       <Select className="match-select wide-select" value={matchId} testId="import-match"
@@ -282,18 +327,35 @@ function Mapping(props: { data: ImportData; onDone: (msg: string) => void; onBac
           setMatchId(v);
           const m = playable.find((x) => x.id === v);
           const b = m && matchBo(m);
-          if (b) setBo(b);
+          if (b) {
+            setBo(b);
+            setBestSize({ ...bestSize, elements: Math.ceil(b / 2) });
+          }
         }} />
 
       <h4>Fields</h4>
       <div className="note">Use a field you have, or create a new one for every team.</div>
       {pick('names', 'Team names', ['text'], 'New Text field')}
-      {hasPlayers && pick('players', 'Player names', ['text'], 'New Text field')}
+      {playerRows.slice(0, playerRowsWanted).map((r, i) => (
+        <div className="pick" key={'p' + i} data-testid={'pick-player-' + (i + 1)}>
+          <input type="checkbox" checked={r.on} onChange={(e) => setPlayerRows(playerRows.map((x, k) => (k === i ? { ...x, on: e.target.checked } : x)))} />
+          <span>Player {i + 1} name</span>
+          <Select value={r.target} options={targets(['text'], 'New Text field')}
+            onChange={(v) => setPlayerRows(playerRows.map((x, k) => (k === i ? { ...x, target: v } : x)))} />
+        </div>
+      ))}
       {hasScores && pick('score', 'Match score', ['score', 'cscore'], 'New Score field', <span className="note"> (a counter shows wins)</span>)}
-      {pick('bestof', <>Best of <select className="inline-select" value={bo} onChange={(e) => setBo(Number(e.target.value))}>
+      {pick('bestof', <>Best of <select className="inline-select" value={bo}
+        onChange={(e) => {
+          const b = Number(e.target.value);
+          setBo(b);
+          setBestSize({ ...bestSize, elements: Math.ceil(b / 2) });
+        }}>
         {(bos.length ? bos : [3, 5, 7]).map((b) => <option key={b} value={b}>{b}</option>)}
-      </select></>, ['cscore'], 'New CScore (' + Math.ceil(bo / 2) + ' x 2)')}
-      {swissMatches.length > 0 && pick('swiss', 'Swiss record', ['cscore'], 'New CScore (' + Math.max(1, rounds) + ' x 4)')}
+      </select></>, ['cscore'], 'New CScore field')}
+      {rows.bestof.on && rows.bestof.target === NEW && <SizeInputs size={bestSize} onChange={setBestSize} testId="best-size" />}
+      {swissMatches.length > 0 && pick('swiss', 'Swiss record', ['cscore'], 'New CScore field')}
+      {swissMatches.length > 0 && rows.swiss.on && rows.swiss.target === NEW && <SizeInputs size={swissSize} onChange={setSwissSize} testId="swiss-size" />}
       {swissMatches.length > 0 && rows.swiss.on && (
         <div className="vmaps">Variants: {variantInput('unplayed', 'Unplayed')}{variantInput('win', 'Win')}{variantInput('loss', 'Loss')}{variantInput('draw', 'Draw')}</div>
       )}

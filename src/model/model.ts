@@ -16,8 +16,13 @@ export const DEFAULT_SIZE = 40;
 export const PLAIN: FontStyle = { b: false, i: false, u: false, s: false };
 export const WHITE = '#FFFFFF';
 export const IMAGE_BOX = 50;
-export const CSCORE_DOT = 40;
-export const CSCORE_OFFSET = { x: 50, y: 0 };
+export const CSCORE_DOT = 24;
+export const CSCORE_OFFSET = { x: 30, y: 0 };
+// What a CScore variant shows until an image is uploaded for it: variant 0 a
+// ring, 1 white, 2 red, 3 yellow (the design's defaults), then more colours.
+export const VARIANT_SHAPES: string[] = [
+  'ring', '#FFFFFF', '#D92B2B', '#F6D229', '#40BF40', '#436EEE', '#9161FF', '#FF873E', '#FF88FF', '#66FFCC', '#616D7E', '#B76518',
+];
 
 export function uid(len = 10): string {
   const chars = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -157,13 +162,15 @@ export function elementText(s: State, e: Element): string {
   return fieldLabel(f);
 }
 
+// A colour field's value for a team: white until one is set.
+export function colorValue(v: ScoreValue | undefined): string {
+  return typeof v === 'string' && /^#[0-9A-F]{6}$/i.test(v) ? v.toUpperCase() : WHITE;
+}
+
 // A colour reference resolved for a team: hex, or the team's colour field value.
 export function resolveColor(s: State, ref: ColorRef | null | undefined, teamId: string | undefined, fallback: string | null): string | null {
   if (!ref) return fallback;
-  if (ref.field) {
-    const v = teamValue(s, teamId, ref.field);
-    return typeof v === 'string' && /^#[0-9A-F]{6}$/i.test(v) ? v.toUpperCase() : fallback;
-  }
+  if (ref.field) return colorValue(teamValue(s, teamId, ref.field));
   if (ref.hex && /^#[0-9A-F]{6}$/i.test(ref.hex)) return ref.hex.toUpperCase();
   return fallback;
 }
@@ -264,4 +271,8 @@ export function orderedSets(s: State): ScoreSet[] {
 export function isRouted(s: State, setId: string): boolean {
   for (const teamId in s.routing) if (s.routing[teamId] === setId && s.teams.byId[teamId]) return true;
   return false;
+}
+
+export function plural(n: number, one: string, many: string): string {
+  return n + ' ' + (n === 1 ? one : many);
 }

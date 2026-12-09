@@ -1,13 +1,9 @@
 import { useState } from 'react';
 import { addField, addTeam, deleteField, deleteTeam, placeField } from '../model/actions';
-import { fieldConsequences, fieldLabel, list, placedInLayout, teamLabel, TYPE_LABEL } from '../model/model';
+import { fieldConsequences, fieldLabel, list, placedInLayout, plural, teamLabel, TYPE_LABEL } from '../model/model';
 import type { FieldDef, FieldType, Team } from '../model/types';
 import { useEditor, Window } from './common';
-import { Arrow, Eraser, Plus, Trash } from './icons';
-
-function plural(n: number, one: string, many: string): string {
-  return n + ' ' + (n === 1 ? one : many);
-}
+import { Arrow, Caret, Eraser, Plus, Trash } from './icons';
 
 export function FieldSetup() {
   const ctx = useEditor();
@@ -60,76 +56,90 @@ export function FieldSetup() {
     );
   }
 
-  const [cscoreDialog, setCscoreDialog] = useState(false);
+  const [cscoreDialog, setCscoreDialog] = useState<{ x: number; y: number } | null>(null);
+  const [folded, setFolded] = useState<Record<string, boolean>>({});
 
-  function add(type: FieldType) {
+  function add(type: FieldType, ev?: React.MouseEvent) {
     if (type === 'cscore') {
-      setCscoreDialog(true);
+      // the dialog opens right next to the button that asked for it
+      const r = (ev && (ev.currentTarget as HTMLElement).getBoundingClientRect()) || { right: 260, top: 200 };
+      setCscoreDialog({ x: Math.min(window.innerWidth - 250, r.right + 10), y: Math.max(10, Math.min(window.innerHeight - 220, r.top - 40)) });
       return;
     }
     apply(addField(s, type));
   }
 
   return (
-    <div className={'col' + (eraser ? ' eraser-on' : '')} data-testid="field-setup">
-      <div className="title">Field Setup</div>
-      <div className="hr" />
-      <div style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 22px' }}>
-        <button className="btn" style={{ width: 96 }} onClick={() => apply(addField(s, 'atext'))} data-testid="add-atext"
-          title="A text that does not belong to a team: the stage, the round...">AText <Plus /></button>
-        <button className={'btn square' + (eraser ? ' eraser-active' : '')} disabled={!fields.length} title="Delete fields"
-          data-testid="eraser" onClick={() => { setEraser(!eraser); setHoverField(null); }}><Eraser /></button>
+    <div className={'col fs' + (eraser ? ' eraser-on' : '')} data-testid="field-setup">
+      <div className="fs-fixed">
+        <div className="title">Field Setup</div>
+        <div className="hr" />
+        <div className="fs-row">
+          <button className="btn" style={{ width: 96 }} onClick={() => apply(addField(s, 'atext'))} data-testid="add-atext"
+            title="A text that does not belong to a team: the stage, the round...">AText <Plus /></button>
+          <button className={'btn square' + (eraser ? ' eraser-active' : '')} disabled={!fields.length} title="Delete fields"
+            data-testid="eraser" onClick={() => { setEraser(!eraser); setHoverField(null); }}><Eraser /></button>
+        </div>
+        <div className="hr hr-thin" />
+        <div className="subtitle">Add to teams</div>
+        <div className="btn-grid">
+          {(['text', 'score', 'time', 'cscore', 'image', 'color'] as FieldType[]).map((t) => (
+            <button key={t} className="btn" disabled={!teams.length} onClick={(ev) => add(t, ev)} data-testid={'add-' + t}
+              title={teams.length ? 'Add a ' + TYPE_LABEL[t] + ' field to every team' : 'Add a team first'}>
+              {TYPE_LABEL[t]} <Plus />
+            </button>
+          ))}
+        </div>
+        <div className="hr hr-thin" style={{ marginTop: 6 }} />
       </div>
-      <div className="hr hr-thin" />
-      <div className="subtitle">Add to teams</div>
-      <div className="btn-grid">
-        {(['text', 'score', 'time', 'cscore', 'image', 'color'] as FieldType[]).map((t) => (
-          <button key={t} className="btn" disabled={!teams.length} onClick={() => add(t)} data-testid={'add-' + t}
-            title={teams.length ? 'Add a ' + TYPE_LABEL[t] + ' field to every team' : 'Add a team first'}>
-            {TYPE_LABEL[t]} <Plus />
-          </button>
-        ))}
-      </div>
-      {atexts.length > 0 && (
-        <>
-          <div className="hr hr-thin" style={{ marginTop: 6 }} />
-          <div className="btn-grid" style={{ paddingTop: 10, paddingBottom: 10 }}>{atexts.map((f) => fieldButton(f))}</div>
-        </>
-      )}
-      <div className="hr hr-thin" style={{ marginTop: atexts.length ? 0 : 6 }} />
-      <div className="subtitle">
-        Teams
-        <button className="btn square side-btn" onClick={() => apply(addTeam(s))} title="Add a team" data-testid="add-team"><Plus /></button>
-      </div>
-      {teams.map((t) => {
-        const count = Object.values(s.layouts.byId).reduce((a, l) => a + Object.values(l.elements).filter((e) => e.teamId === t.id).length, 0);
-        return (
-          <div className="team-box" key={t.id} data-testid={'team-' + t.n}>
-            <div className="head">
-              {teamLabel(t)}
-              <button className="icon-btn" title={'Delete ' + teamLabel(t)} data-testid={'delete-team-' + t.n}
-                onClick={() => ctx.confirm(
-                  <>Deleting {teamLabel(t)} will delete its {plural(count, 'element', 'elements')} from every layout. The fields and score sets stay.</>,
-                  () => apply(deleteTeam(s, t.id)),
-                )}><Trash size={20} /></button>
+      <div className="fs-scroll" data-testid="fs-scroll">
+        {atexts.length > 0 && (
+          <>
+            <div className="btn-grid" style={{ paddingTop: 10, paddingBottom: 10 }}>{atexts.map((f) => fieldButton(f))}</div>
+            <div className="hr hr-thin" />
+          </>
+        )}
+        <div className="subtitle">
+          Teams
+          <button className="btn square side-btn" onClick={() => apply(addTeam(s))} title="Add a team" data-testid="add-team"><Plus /></button>
+        </div>
+        {teams.map((t) => {
+          const count = Object.values(s.layouts.byId).reduce((a, l) => a + Object.values(l.elements).filter((e) => e.teamId === t.id).length, 0);
+          const open = !folded[t.id];
+          return (
+            <div className={'team-box' + (open ? '' : ' folded')} key={t.id} data-testid={'team-' + t.n}>
+              <div className="head">
+                <button className="icon-btn fold" onClick={() => setFolded({ ...folded, [t.id]: open })} title={open ? 'Fold' : 'Unfold'}
+                  data-testid={'fold-team-' + t.n}>
+                  <Caret size={11} style={{ transform: open ? 'none' : 'rotate(-90deg)' }} />
+                </button>
+                {teamLabel(t)}
+                <button className="icon-btn trash" title={'Delete ' + teamLabel(t)} data-testid={'delete-team-' + t.n}
+                  onClick={() => ctx.confirm(
+                    <>Deleting {teamLabel(t)} will delete its {plural(count, 'element', 'elements')} from every layout. The fields and score sets stay; the teams after it move up a number.</>,
+                    () => apply(deleteTeam(s, t.id)),
+                  )}><Trash size={20} /></button>
+              </div>
+              {open && (
+                <div className="btn-grid">
+                  {teamFields.map((f) => fieldButton(f, t))}
+                </div>
+              )}
             </div>
-            <div className="btn-grid">
-              {teamFields.map((f) => fieldButton(f, t))}
-            </div>
-          </div>
-        );
-      })}
-      {!teams.length && teamFields.length > 0 && (
-        <div className="note" style={{ padding: '4px 22px' }}>The team fields are kept: add a team to use them again.</div>
-      )}
-      {cscoreDialog && <CreateCScore onClose={() => setCscoreDialog(false)} />}
+          );
+        })}
+        {!teams.length && teamFields.length > 0 && (
+          <div className="note" style={{ padding: '4px 22px' }}>The team fields are kept: add a team to use them again.</div>
+        )}
+      </div>
+      {cscoreDialog && <CreateCScore x={cscoreDialog.x} y={cscoreDialog.y} onClose={() => setCscoreDialog(null)} />}
     </div>
   );
 }
 
 // Elements and variants are fixed once the field exists: fewer of either
 // later would leave score data without a place.
-function CreateCScore(props: { onClose: () => void }) {
+function CreateCScore(props: { x: number; y: number; onClose: () => void }) {
   const { s, apply } = useEditor();
   const [elements, setElements] = useState('');
   const [variants, setVariants] = useState('');
@@ -143,7 +153,7 @@ function CreateCScore(props: { onClose: () => void }) {
     props.onClose();
   }
   return (
-    <Window title="Create CScore" x={987} y={249} width={238} onClose={props.onClose} modal className="center-text" testId="create-cscore">
+    <Window title="Create CScore" x={props.x} y={props.y} width={238} onClose={props.onClose} modal className="center-text" testId="create-cscore">
       <div className="form-row"><span title="For example 2 for a best of three, 5 for five Swiss rounds">Elements ("rounds"):</span>
         <input className="in" autoFocus value={elements} data-testid="cs-elements" onChange={(ev) => setElements(ev.target.value.replace(/\D/g, '').slice(0, 2))} /></div>
       <div className="form-row"><span title="For example 2 (empty, win) or 4 (unplayed, win, loss, draw)">Variants ("outcomes"):</span>

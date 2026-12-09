@@ -33,14 +33,36 @@ export const Eraser = (p: P) => svg(p.size || 20, (
   </g>
 ), p);
 
-// Two arrows: the upper half pushes this value to the synced elements, the
-// lower half takes theirs.
+// The design's sync graphic: the arrow pointing down (top left) takes the
+// synced value, the arrow pointing up (bottom right) gives this one to all.
 export const SyncIcon = (p: P) => svg(p.size || 22, (
-  <g fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round">
-    <path d="M5 10.5a7 7 0 0 1 12.5-3.5" />
-    <path d="M19 13.5a7 7 0 0 1-12.5 3.5" />
-    <path d="M18.5 2.5v5h-5" />
-    <path d="M5.5 21.5v-5h5" />
+  <g>
+    <g fill="none" stroke="currentColor" strokeWidth="3">
+      <path d="M18.1 8.5A7 7 0 0 0 5 12" />
+      <path d="M5.9 15.5A7 7 0 0 0 19 12" />
+    </g>
+    <g fill="currentColor">
+      <path d="M1.4 11.2h7.2L5 16.2z" />
+      <path d="M15.4 12.8h7.2L19 7.8z" />
+    </g>
+  </g>
+), p);
+
+// The design's reset view graphic, intentionally like the sync graphic.
+export const ResetView = (p: P) => svg(p.size || 20, (
+  <g>
+    <path d="M10.8 18.6A7 7 0 1 0 5 11.4" fill="none" stroke="currentColor" strokeWidth="3" />
+    <path d="M1.4 10.8h7.2L5 15.8z" fill="currentColor" />
+  </g>
+), p);
+
+// Opens the layout manager.
+export const Suitcase = (p: P) => svg(p.size || 20, (
+  <g>
+    <path d="M8.5 7V5.2A1.7 1.7 0 0 1 10.2 3.5h3.6a1.7 1.7 0 0 1 1.7 1.7V7" fill="none" stroke="currentColor" strokeWidth="2" />
+    <rect x="2.5" y="7" width="19" height="13.5" rx="2.2" fill="currentColor" />
+    <path d="M2.5 12.6h19" stroke="#1b1b1b" strokeWidth="1.6" />
+    <rect x="10" y="11" width="4" height="3.4" rx="0.8" fill="currentColor" stroke="#1b1b1b" strokeWidth="1.2" />
   </g>
 ), p);
 
@@ -68,14 +90,13 @@ export const ImageIcon = (p: P) => svg(p.size || 28, (
   </g>
 ), p);
 
-export const Pages = (p: P) => svg(p.size || 20, (
-  <g fill="none" stroke="currentColor" strokeWidth="2">
-    <rect x="8" y="8" width="12" height="13" rx="1" fill="currentColor" />
-    <path d="M5 17V5a1 1 0 0 1 1-1h10" />
+// Two short bars: this row can be dragged.
+export const Grip = (p: P) => svg(p.size || 16, (
+  <g fill="currentColor">
+    <rect x="3" y="8.5" width="18" height="2.6" rx="1.3" />
+    <rect x="3" y="13.4" width="18" height="2.6" rx="1.3" />
   </g>
 ), p);
-
-export const Grip = (p: P) => svg(p.size || 16, <path d="M4 8h16M4 12h16M4 16h16" stroke="currentColor" strokeWidth="2" />, p);
 
 export const Copy = (p: P) => svg(p.size || 14, (
   <g fill="currentColor">

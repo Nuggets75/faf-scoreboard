@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Remote controlled scoreboard for OBS casts of FAF tournaments: one exe on the streaming PC",
+  "description": "Remote controlled scoreboard for OBS casts of FAF tournaments: one exe or server, everyone else gets links",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

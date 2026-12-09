@@ -1,14 +1,22 @@
 import { useRef } from 'react';
 import { addAsset, deleteElement, moveElement, setParam, syncDown, syncUp, unsync } from '../model/actions';
-import { elementLabel, fieldLabel, list, param, PLAIN, resolveColor, syncableParams } from '../model/model';
+import { CSCORE_OFFSET, elementLabel, fieldLabel, list, param, PLAIN, resolveColor, syncableParams, VARIANT_SHAPES } from '../model/model';
 import type { ColorRef, Element, FieldDef, FontStyle, ParamKey, Params } from '../model/types';
 import { fontChoices } from '../render/fonts';
 import { ColorControl } from './ColorPicker';
 import { NumberInput, PARAM_NAMES, Select, SyncButton, useEditor, Window } from './common';
 import { AlignIcon, Caret, Trash, UploadArrow } from './icons';
 
-// The settings of one placed element. Several can be open at once.
-export function DetailsPanel(props: { elementId: string; x: number; y: number; onMove: (x: number, y: number) => void; onClose: () => void }) {
+const SHAPE_NAMES: Record<string, string> = {
+  ring: 'ring', '#FFFFFF': 'white', '#D92B2B': 'red', '#F6D229': 'yellow', '#40BF40': 'green', '#436EEE': 'blue',
+  '#9161FF': 'purple', '#FF873E': 'orange', '#FF88FF': 'pink', '#66FFCC': 'aqua', '#616D7E': 'grey', '#B76518': 'brown',
+};
+
+// The settings of one placed element. Several can be open at once; clicking
+// one makes its element the selected one.
+export function DetailsPanel(props: {
+  elementId: string; x: number; y: number; raise: number; onMove: (x: number, y: number) => void; onClose: () => void;
+}) {
   const ctx = useEditor();
   const { s, apply, layoutId, project } = ctx;
   const layout = s.layouts.byId[layoutId];
@@ -116,12 +124,12 @@ export function DetailsPanel(props: { elementId: string; x: number; y: number; o
       </span>
     )));
     rows.push(row('Text color', 'color', (
-      <ColorControl value={color} links={colorLinks} testId="text-color"
+      <ColorControl value={color} links={colorLinks} testId="text-color" pickerKey={el.id + ':color'}
         shown={resolveColor(s, color, el.teamId, '#FFFFFF')}
         onChange={(v) => set('color', v || { hex: '#FFFFFF' })} />
     )));
   } else if (f && f.type === 'cscore') {
-    const off = param(s, el, 'offset') || { x: 50, y: 0 };
+    const off = param(s, el, 'offset') || CSCORE_OFFSET;
     const variants = param(s, el, 'variants') || [];
     const n = f.variants || 1;
     // the element count is fixed and the same everywhere: shown as synced, not clickable
@@ -158,7 +166,9 @@ export function DetailsPanel(props: { elementId: string; x: number; y: number; o
               set('variants', cur);
             }}>{asset ? 'x' : ''}</button>
           <span className="vn">{i}{i === 0 ? ' (default)' : ''}</span>
-          <span className="vf" title={asset ? asset.name : 'No image: a white circle'}>{asset ? asset.name : 'empty'}</span>
+          <span className="vf" title={asset ? asset.name : 'No image yet: the default shape'}>
+            {asset ? asset.name : <span className="muted">{SHAPE_NAMES[VARIANT_SHAPES[i] || ''] || 'white'}</span>}
+          </span>
           <button className="up" title="Upload an image for this variant" onClick={() => { variantSlot.current = i; fileRef.current?.click(); }}>
             <UploadArrow />
           </button>
@@ -175,7 +185,7 @@ export function DetailsPanel(props: { elementId: string; x: number; y: number; o
       </>
     )));
     rows.push(row('Tint', 'tint', (
-      <ColorControl value={tint} links={colorLinks} allowNone testId="tint"
+      <ColorControl value={tint} links={colorLinks} allowNone testId="tint" pickerKey={el.id + ':tint'}
         shown={resolveColor(s, tint, el.teamId, null)} onChange={(v: ColorRef | null) => set('tint', v)} />
     )));
   } else {
@@ -191,16 +201,17 @@ export function DetailsPanel(props: { elementId: string; x: number; y: number; o
       </>
     )));
     rows.push(row('Tint', null, (
-      <ColorControl value={tint} allowNone testId="tint" shown={resolveColor(s, tint, undefined, null)} onChange={(v: ColorRef | null) => set('tint', v)} />
+      <ColorControl value={tint} allowNone testId="tint" pickerKey={el.id + ':tint'} shown={resolveColor(s, tint, undefined, null)} onChange={(v: ColorRef | null) => set('tint', v)} />
     )));
     if (a) rows.push(<div className="note file-note" key="file" title={a.name}>{a.name}</div>);
   }
 
   return (
     <Window title={<>Details: {elementLabel(s, el)}</>} x={props.x} y={props.y} onMove={props.onMove} onClose={props.onClose}
-      width={f && f.type === 'cscore' ? 360 : 320} className="details" testId={'details-' + el.id}
+      width={f && f.type === 'cscore' ? 360 : 330} className={'details' + (f && f.type === 'cscore' ? ' cscore' : '') + (ctx.selected === el.id ? ' active' : '')} testId={'details-' + el.id}
+      raise={props.raise} onActivate={() => ctx.select(el.id)}
       head={<button className="icon-btn" title="Delete this element" onClick={askDelete} data-testid="delete-element"><Trash size={18} /></button>}>
-      <div onMouseDown={() => ctx.select(el.id)}>{rows.map((r, i) => <div key={i}>{r}</div>)}</div>
+      <div>{rows.map((r, i) => <div key={i}>{r}</div>)}</div>
       <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml" style={{ display: 'none' }}
         onChange={(ev) => {
           const file = ev.target.files && ev.target.files[0];

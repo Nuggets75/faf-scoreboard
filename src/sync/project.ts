@@ -26,6 +26,40 @@ interface Batch {
 type Listener = () => void;
 
 const BATCH_MS = 60;
+// the server pings every 15 s; this long without any event = a stalled connection
+const STALL_MS = 40000;
+const RECENT_KEY = 'fafsb-recent';
+
+export interface ProjectInfo { id: string; name: string; lastUsed: number; hasPassword?: boolean }
+
+// Projects opened in this browser, last used first (on a PC other than the
+// app's, and on a server, this is the project list).
+export function recentProjects(): ProjectInfo[] {
+  try {
+    const list = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]');
+    return Array.isArray(list) ? list : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function rememberProject(id: string, name: string): void {
+  try {
+    const list = recentProjects().filter((x) => x.id !== id);
+    list.unshift({ id, name, lastUsed: Date.now() });
+    localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 50)));
+  } catch (e) {
+    // not kept, fine
+  }
+}
+
+export function forgetProject(id: string): void {
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(recentProjects().filter((x) => x.id !== id)));
+  } catch (e) {
+    // fine
+  }
+}
 
 function stable(x: unknown): string {
   if (x === null || typeof x !== 'object') return JSON.stringify(x === undefined ? null : x);
@@ -44,6 +78,7 @@ export class Project {
   token = '';
   hasPassword = false;
   host = false;                 // this browser runs on the PC running the app
+  name = '';
   state: State;
   confirmed: State;
   pub: Published | null = null;
@@ -61,6 +96,8 @@ export class Project {
   private es: EventSource | null = null;
   private flushTimer: number | null = null;
   private version = 0;
+  private lastEvent = 0;
+  private watchdog: number | null = null;
 
   // The state arrives with the first snapshot (see connect).
   constructor(id: string) {
@@ -161,8 +198,37 @@ export class Project {
     const url = '/api/p/' + this.id + '/events?client=' + this.client + (this.token ? '&token=' + encodeURIComponent(this.token) : '');
     const es = new EventSource(url);
     this.es = es;
+    this.lastEvent = Date.now();
+    // An event stream that stops delivering (a proxy or virus scanner holding
+    // it back) shows as offline and is opened again.
+    if (this.watchdog === null) {
+      this.watchdog = window.setInterval(() => {
+        if (this.es && Date.now() - this.lastEvent > STALL_MS) {
+          this.connected = false;
+          this.emit();
+          this.connect();
+        }
+      }, 5000);
+    }
+    const seen = () => {
+      this.lastEvent = Date.now();
+      if (!this.connected && this.confirmed.layouts) {
+        this.connected = true;
+        this.emit();
+      }
+    };
+    es.addEventListener('ping', seen);
+    es.addEventListener('name', (ev) => {
+      seen();
+      this.name = JSON.parse((ev as MessageEvent).data).name;
+      rememberProject(this.id, this.name);
+      this.emit();
+    });
     es.addEventListener('snapshot', (ev) => {
+      this.lastEvent = Date.now();
       const d = JSON.parse((ev as MessageEvent).data);
+      this.name = d.name || '';
+      rememberProject(this.id, this.name);
       this.rev = d.rev;
       this.confirmed = d.state;
       this.embedId = d.embedId;
@@ -174,6 +240,7 @@ export class Project {
       this.rebase();
     });
     es.addEventListener('ops', (ev) => {
+      seen();
       const d = JSON.parse((ev as MessageEvent).data);
       if (d.rev <= this.rev) return;
       this.rev = d.rev;
@@ -182,10 +249,12 @@ export class Project {
       this.rebase();
     });
     es.addEventListener('pub', (ev) => {
+      seen();
       this.pub = JSON.parse((ev as MessageEvent).data);
       this.emit();
     });
     es.addEventListener('pass', (ev) => {
+      seen();
       this.hasPassword = !!JSON.parse((ev as MessageEvent).data).hasPassword;
       this.emit();
     });
@@ -206,6 +275,18 @@ export class Project {
 
   close(): void {
     if (this.es) this.es.close();
+    this.es = null;
+    if (this.watchdog !== null) window.clearInterval(this.watchdog);
+    this.watchdog = null;
+  }
+
+  async rename(name: string): Promise<boolean> {
+    const res = await fetch('/api/p/' + this.id + '/name', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Editor-Token': this.token },
+      body: JSON.stringify({ name }),
+    });
+    return res.ok;
   }
 
   // ------------------------------------------------------------ files
@@ -249,7 +330,13 @@ export class Project {
 
   async publish(layoutId: string): Promise<boolean> {
     // what is still on its way goes first
+    const until = Date.now() + 10000;
     while (this.outbox.length || this.inFlight) {
+      if (Date.now() > until) {
+        this.error = 'Not pushed: FAF Scoreboard cannot be reached.';
+        this.emit();
+        return false;
+      }
       if (!this.inFlight) this.flush();
       await new Promise((r) => setTimeout(r, 50));
     }
@@ -331,7 +418,28 @@ export async function createProject(): Promise<string> {
   return id;
 }
 
-export interface ProjectInfo { id: string; name: string; lastUsed: number; hasPassword: boolean }
+export interface LinkInfo { desktop: boolean; host: boolean; publicUrl: string; fixed: boolean; lan: string[] }
+
+let infoCache: Promise<LinkInfo> | null = null;
+
+// Where the share links point (see linkBase) and what kind of install this is.
+export function linkInfo(): Promise<LinkInfo> {
+  if (!infoCache) {
+    infoCache = fetch('/api/info').then((r) => r.json()).catch(() => ({ desktop: false, host: false, publicUrl: '', fixed: false, lan: [] }));
+  }
+  return infoCache;
+}
+
+// The address share links start with. A server with PUBLIC_URL: that. The
+// app's own PC: its public IP (people reach it through port forwarding), else
+// its network address. Anywhere else the address this page was opened with
+// already works for others.
+export function linkBase(info: LinkInfo | null): string {
+  if (info && info.fixed && info.publicUrl) return info.publicUrl;
+  const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+  if (info && local && info.desktop) return info.publicUrl || info.lan[0] || location.origin;
+  return location.origin;
+}
 
 // The projects on this PC, last used first (only answered on that PC).
 export async function listProjects(): Promise<ProjectInfo[] | null> {

@@ -1,7 +1,14 @@
 # FAF Scoreboard
 
-A remote controlled scoreboard for OBS casts. One program on the streaming PC:
-it opens the editor in your browser and serves the scoreboard to OBS.
+A remote controlled scoreboard for OBS casts. One person runs it (the exe on
+their PC, or a server), everyone else only gets links:
+
+- **The host** (the layout specialist) runs FAF Scoreboard and builds the
+  scoreboard.
+- **Editors** (co-casters, score keepers) open the editor link from anywhere,
+  see every change live and can push.
+- **The streamer** adds the OBS link as a browser source once, nothing else.
+
 Nothing reaches the stream until someone presses PUSH CHANGES.
 
 ## Download
@@ -11,41 +18,74 @@ Nothing reaches the stream until someone presses PUSH CHANGES.
 
 - Windows shows "Windows protected your PC" because the exe is not signed:
   More info, Run anyway.
-- Windows Firewall asks once. Allow it on private networks if other people
-  should edit from their PCs; alone you can cancel.
+- Windows Firewall asks once: allow it, or nobody else can reach it.
+- **Forward TCP port 8097** on your router to the PC running the exe. The
+  share links use your public IP and port 8097, so without the forward they
+  only work in your own network.
 
 ## Use
 
-- **Start the exe** on the streaming PC. Its window shows the addresses and
-  your browser opens the project you used last. Keep the window open while
-  you cast; close it to stop.
-- **COPY LINK (OBS browser source)**: add it in OBS as a Browser source with
-  the scoreboard's size (650 x 150 by default). The background is always
-  transparent.
+- **Start the exe**. Its window shows the addresses, your browser opens the
+  project you used last. Keep the window open during the cast; closing it
+  stops the scoreboard for everyone.
+- **COPY LINK (OBS browser source)**: for the streamer. In OBS: Sources, +,
+  Browser, paste it, width and height = the scoreboard size (650 x 150 by
+  default). The background is always transparent.
+- **COPY EDITOR LINK**: for editors. Set a password next to the button and the
+  link asks for it.
 - **PUSH CHANGES** sends the scoreboard as it is now, in the layout you are
-  looking at, to OBS. The red dot means OBS shows something older.
-- **COPY EDITOR LINK** gives a link for other PCs on your network: they can
-  edit and push too. From outside your network they need TCP port 8097
-  forwarded to the streaming PC and your public IP in place of the address.
-  Set a password next to the button and the link asks for it.
-- **Projects** (top, on the streaming PC only): open, rename or delete
-  projects, or start a new one.
+  looking at. The red dot means OBS shows something older.
+- **Suitcase button** (bottom left): projects (open, rename, delete, new) and
+  layouts. The project list only shows on the host's PC; other PCs see the
+  projects they opened before.
 - **Field setup**: AText fields are free texts (stage, round). Team fields
   exist once per team; click one to place it on the scoreboard. The eraser
-  deletes fields.
+  deletes fields. Drag the panel's edge to resize it, the arrow folds it away.
 - **Score sets** hold one team's values. Routing picks which set fills which
   team's fields, so swapping sides or the next match is one click.
 - **Sync**: each setting of a placed field can follow the other instances of
-  that field. Top half of the sync icon: give this value to all. Bottom half:
-  take theirs. Click a lit icon to unlink.
+  that field. Lit icon: synced, click to unlink. Unlit icon: top left half
+  takes the synced value, bottom right half gives this value to all.
+- **Viewport**: mouse wheel zooms (30 to 400 percent), hold the right mouse
+  button to move the view, the round arrow resets it.
 - **Import** (the arrow next to SCORE SETS): FAF tournaments or Challonge.
   Challonge needs an API key (challonge.com, Settings, Developer API); it is
   kept in that browser only.
 - The image button with the down arrow saves the scoreboard as a PNG with a
   transparent background.
 
-Projects and uploaded files are saved in `%APPDATA%\FAF Scoreboard`. Copy that
-folder to back them up or move them to another PC.
+Projects are saved in `%APPDATA%\FAF Scoreboard\projects`, one folder per
+project named after it, uploaded images and fonts under their own names. Copy
+that folder to back them up or move them to another PC.
+
+## Docker
+
+For a server instead of a PC. GitHub Actions publishes the newest build from
+`main` (`.github/workflows/docker.yml`):
+
+```
+docker run -d -p 8097:8097 -v faf-data:/data -e PUBLIC_URL=https://scores.example.org --name faf-scoreboard ghcr.io/nuggets75/faf-scoreboard:latest
+```
+
+Or build it yourself: `docker build -t faf-scoreboard .` and use
+`faf-scoreboard` as the image above.
+
+- `PUBLIC_URL`: the address people reach the server at. The share links use
+  it. Without it they use the address the editor was opened with.
+- `PORT`: port the server listens on (default 8097). Change `-p` to match,
+  e.g. `-e PORT=9000 -p 9000:9000`.
+- `DATA_DIR`: where projects and uploaded files are saved (default `/data`,
+  keep it on a volume).
+- A host directory instead of a volume (`-v ./data:/data`) must be writable by
+  the container user (uid 1000): `sudo chown 1000:1000 ./data`.
+
+On a server:
+
+- There is no project list: the suitcase window shows the projects opened in
+  that browser. Whoever has a project's editor link can rename and delete it.
+- Anyone who can reach the server can create projects and upload files. On a
+  public server put it behind a firewall/VPN or an authenticating reverse
+  proxy.
 
 ## Build
 
@@ -57,43 +97,6 @@ npm install
 npm run build
 npm run exe        # build/FAF-Scoreboard.exe
 ```
-
-## Docker
-
-The server also runs as a container, for a server instead of the streaming PC.
-GitHub Actions publishes the newest build from `main`
-(`.github/workflows/docker.yml`):
-
-```
-docker run -d -p 8097:8097 -v faf-data:/data --name faf-scoreboard ghcr.io/nuggets75/faf-scoreboard:latest
-```
-
-Or build it yourself: `docker build -t faf-scoreboard .` and use
-`faf-scoreboard` as the image above.
-
-- `PORT`: port the server listens on (default 8097). Change `-p` to match,
-  e.g. `-e PORT=9000 -p 9000:9000`.
-- `DATA_DIR`: where projects and uploaded files are saved (default `/data`,
-  keep it on a volume). Leave it at `/data` unless it points at a writable
-  mount.
-- A host directory instead of a volume (`-v ./data:/data`) must be writable by
-  the container user (uid 1000): `sudo chown 1000:1000 ./data`.
-
-In a container:
-
-- The server only treats requests from loopback as "this PC". In a container
-  every request arrives over the Docker network, so the project list, rename
-  and delete are unavailable, and "copy editor link" on localhost shows the
-  container's internal address. Open the editor via the server's real address
-  instead.
-- "COPY LINK" for the OBS browser source always gives a `localhost` address.
-  With the container on another machine, use the server's address instead:
-  `http(s)://<server>/obs/<id from the copied link>`.
-- Do not combine `--network host` with a reverse proxy on the same host:
-  everyone would count as local and could list and delete projects.
-- Anyone who can reach the server can create projects and upload files. On a
-  public server put it behind a firewall/VPN or an authenticating reverse
-  proxy.
 
 ## Develop
 

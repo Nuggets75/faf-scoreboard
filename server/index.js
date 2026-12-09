@@ -21,7 +21,11 @@ const embedded = typeof globalThis.FAFSB_STATIC === 'function' ? globalThis.FAFS
 const MAX_STATE = 5 * 1024 * 1024;        // a project's state, as JSON
 const MAX_OPS_BODY = 2 * 1024 * 1024;
 const MAX_ASSET = 15 * 1024 * 1024;
-const HEARTBEAT = 25000;
+const HEARTBEAT = 15000;   // a ping event, so editors notice a stalled connection
+// the address in the share links: set by hand on a server, else this PC's
+// public IP (found at start) when the app runs on a PC
+const PUBLIC_URL = (process.env.PUBLIC_URL || '').replace(/\/+$/, '');
+let publicUrl = PUBLIC_URL;
 
 // ------------------------------------------------------------ helpers
 
@@ -113,6 +117,12 @@ function fromThisPC(req) {
   return a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
 }
 
+// The PC running the app sees its project list. A server has no such PC:
+// behind a reverse proxy every request would come from this machine.
+function isHost(req) {
+  return DESKTOP && fromThisPC(req);
+}
+
 function pubView(p) {
   return p.published ? { rev: p.published.rev, at: p.published.at, layoutId: p.published.layoutId, state: p.published.state } : null;
 }
@@ -193,12 +203,14 @@ async function api(req, res, url) {
   // The project list is only for the PC the app runs on: other PCs get the
   // editor link of one project, not the others.
   if (parts[1] === 'projects' && parts.length === 2 && method === 'GET') {
-    if (!fromThisPC(req)) return fail(res, 403, 'Only on the PC running FAF Scoreboard');
+    if (!isHost(req)) return fail(res, 403, 'Only on the PC running FAF Scoreboard');
     return send(res, 200, { projects: store.list() });
   }
 
-  // addresses other PCs on the network can use, for the editor link
-  if (parts[1] === 'info' && method === 'GET') return send(res, 200, { lan: lanAddresses() });
+  // where the share links point, and whether this browser runs on the app's PC
+  if (parts[1] === 'info' && method === 'GET') {
+    return send(res, 200, { desktop: DESKTOP, host: isHost(req), publicUrl, fixed: !!PUBLIC_URL, lan: lanAddresses() });
+  }
 
   if (parts[1] === 'p' && parts.length >= 3) {
     const id = parts[2];
@@ -206,24 +218,26 @@ async function api(req, res, url) {
 
     if (sub === 'meta' && method === 'GET') {
       const p = store.load(id);
-      if (!p) return send(res, 200, { exists: false, host: fromThisPC(req) });
-      return send(res, 200, { exists: true, hasPassword: !!p.pass, host: fromThisPC(req) });
+      if (!p) return send(res, 200, { exists: false, host: isHost(req) });
+      return send(res, 200, { exists: true, hasPassword: !!p.pass, host: isHost(req) });
     }
 
+    // On a PC only that PC deletes its projects; on a server whoever can edit.
     if (!sub && method === 'DELETE') {
-      if (!fromThisPC(req)) return fail(res, 403, 'Only on the PC running FAF Scoreboard');
+      if (DESKTOP && !isHost(req)) return fail(res, 403, 'Only on the PC running FAF Scoreboard');
+      if (!DESKTOP && !editorProject(req, res, url, id)) return;
       return store.remove(id) ? send(res, 200, { ok: true }) : fail(res, 404, 'Project not found');
     }
 
     if (sub === 'name' && method === 'POST') {
-      if (!fromThisPC(req)) return fail(res, 403, 'Only on the PC running FAF Scoreboard');
-      const p = store.load(id);
-      if (!p) return fail(res, 404, 'Project not found');
+      const p = editorProject(req, res, url, id);
+      if (!p) return;
       const b = await readJSON(req, 4096);
       const name = String(b.name || '').trim().slice(0, 60);
       if (!name) return fail(res, 400, 'Empty name');
       store.rename(p, name);
-      return send(res, 200, { ok: true });
+      broadcast(p.clients, 'name', { name });
+      return send(res, 200, { ok: true, name });
     }
 
     if (sub === 'auth' && method === 'POST') {
@@ -245,8 +259,8 @@ async function api(req, res, url) {
       const client = { res, id: url.searchParams.get('client') || '' };
       p.clients.add(client);
       store.touch(p, true);
-      sseSend(res, 'snapshot', { rev: p.rev, state: p.draft, embedId: p.embedId, hasPassword: !!p.pass, pub: pubView(p) });
-      const beat = setInterval(() => res.write(': beat\n\n'), HEARTBEAT);
+      sseSend(res, 'snapshot', { rev: p.rev, state: p.draft, embedId: p.embedId, hasPassword: !!p.pass, pub: pubView(p), name: p.name });
+      const beat = setInterval(() => sseSend(res, 'ping', { rev: p.rev }), HEARTBEAT);
       req.on('close', () => {
         clearInterval(beat);
         p.clients.delete(client);
@@ -306,9 +320,15 @@ async function api(req, res, url) {
       const assetId = parts[4];
       if (!store.ASSET_RE.test(assetId)) return fail(res, 400, 'Bad asset id');
       const data = await readBody(req, MAX_ASSET);
-      const kind = sniff(data, String(req.headers['x-name'] || ''));
+      let name = String(req.headers['x-name'] || '');
+      try {
+        name = decodeURIComponent(name);
+      } catch (e) {
+        // sent as it is
+      }
+      const kind = sniff(data, name);
       if (!kind) return fail(res, 415, 'Only PNG, JPEG, GIF, WebP and SVG images, and TTF, OTF, WOFF and WOFF2 fonts can be uploaded.');
-      store.saveAsset(p, assetId, kind.mime, data);
+      store.saveAsset(p, assetId, kind.mime, data, name);
       return send(res, 200, { id: assetId, kind: kind.kind, mime: kind.mime, url: '/a/' + p.embedId + '/' + assetId });
     }
   }
@@ -324,7 +344,7 @@ async function api(req, res, url) {
       const client = { res };
       p.obs.add(client);
       sseSend(res, 'published', pubView(p));
-      const beat = setInterval(() => res.write(': beat\n\n'), HEARTBEAT);
+      const beat = setInterval(() => sseSend(res, 'ping', {}), HEARTBEAT);
       req.on('close', () => {
         clearInterval(beat);
         p.obs.delete(client);
@@ -352,12 +372,12 @@ async function api(req, res, url) {
 function serveAsset(req, res, url) {
   const [, , embedId, assetId] = url.pathname.split('/');
   const p = store.loadByEmbed(embedId || '');
-  if (!p || !store.ASSET_RE.test(assetId || '')) return fail(res, 404, 'Not found');
-  const file = store.assetPath(p, assetId);
-  fs.readFile(file, (err, data) => {
+  const a = p && store.ASSET_RE.test(assetId || '') ? store.asset(p, assetId) : null;
+  if (!a) return fail(res, 404, 'Not found');
+  fs.readFile(a.path, (err, data) => {
     if (err) return fail(res, 404, 'Not found');
     res.writeHead(200, {
-      'Content-Type': store.readAssetType(p, assetId),
+      'Content-Type': a.mime,
       'Cache-Control': 'public, max-age=31536000, immutable',
       'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
       'X-Content-Type-Options': 'nosniff',
@@ -415,16 +435,42 @@ server.on('error', (e) => {
   throw e;
 });
 
-server.listen(PORT, () => {
+// This PC's public IPv4 address, as the internet sees it.
+async function findPublicIp() {
+  for (const u of ['https://api.ipify.org', 'https://checkip.amazonaws.com', 'https://ipv4.icanhazip.com']) {
+    try {
+      const res = await fetch(u, { signal: AbortSignal.timeout(4000) });
+      const ip = (await res.text()).trim();
+      if (res.ok && /^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) return ip;
+    } catch (e) {
+      // next one
+    }
+  }
+  return '';
+}
+
+server.listen(PORT, async () => {
   if (!DESKTOP) {
-    console.log('FAF Scoreboard on port ' + PORT + ', data in ' + store.DATA_DIR);
+    console.log('FAF Scoreboard on port ' + PORT + ', data in ' + store.DATA_DIR + (PUBLIC_URL ? ', links ' + PUBLIC_URL : ''));
     return;
+  }
+  if (!PUBLIC_URL) {
+    const ip = await findPublicIp();
+    if (ip) publicUrl = 'http://' + ip + ':' + PORT;
   }
   const lan = lanAddresses();
   console.log('FAF Scoreboard is running.');
   console.log('');
-  console.log('  On this PC:    http://localhost:' + PORT);
-  if (lan.length) console.log('  Other PCs:     ' + lan.join('   '));
+  console.log('  On this PC:        http://localhost:' + PORT);
+  if (lan.length) console.log('  Your network:      ' + lan.join('   '));
+  if (publicUrl) console.log('  Internet (links):  ' + publicUrl);
+  console.log('');
+  if (publicUrl) {
+    console.log('The share links use ' + publicUrl + '. For other people to reach it,');
+    console.log('forward TCP port ' + PORT + ' on your router to this PC.');
+  } else {
+    console.log('Your public IP could not be found: the share links use this network\'s address.');
+  }
   console.log('');
   console.log('Keep this window open while you use it; close it to stop.');
   console.log('Projects are saved in ' + store.DATA_DIR);
@@ -440,3 +486,6 @@ function shutdown() {
 }
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
+// Windows: the console window was closed
+process.on('SIGHUP', shutdown);
+process.on('SIGBREAK', shutdown);

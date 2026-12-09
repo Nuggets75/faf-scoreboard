@@ -43,3 +43,17 @@ test('two editors end up with the same state', () => {
   const editorTwo = applyOps(applyOps(start, two), one);
   assert.deepEqual(editorTwo, server);
 });
+
+test('FAF tournaments import: players come along for a field without teams', async () => {
+  const { normalizeFaf } = await import('../server/imports.js');
+  const raw = {
+    name: 'Solo cup', bracketType: 'single',
+    players: [{ id: 7, name: 'Zlo ' }, { id: 9, name: 'Shen' }, { id: 11, name: '' }],
+    teams: [],
+    matches: [{ id: 1, bracket: 'upper', round: 1, team1: '7', team2: '9', status: 'ready', bo: 3 }],
+  };
+  const d = normalizeFaf(raw, 'u');
+  assert.deepEqual(d.teams, []);
+  assert.deepEqual(d.players, [{ id: '7', name: 'Zlo' }, { id: '9', name: 'Shen' }]);
+  assert.equal(d.matches[0].team1, '7');
+});

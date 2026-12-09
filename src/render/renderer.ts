@@ -1,7 +1,7 @@
 // Draws a layout onto a canvas: the editor's viewport, the OBS browser source
 // and the PNG export all use this, so they always look the same.
 import {
-  CSCORE_DOT, cscoreValue, elementText, imageAsset, layoutElements, param, resolveColor, WHITE,
+  CSCORE_DOT, CSCORE_OFFSET, cscoreValue, elementText, imageAsset, layoutElements, param, resolveColor, VARIANT_SHAPES, WHITE,
 } from '../model/model';
 import type { Element, FieldDef, State } from '../model/types';
 import { requestFont } from './fonts';
@@ -119,8 +119,8 @@ function fieldOf(s: State, e: Element): FieldDef | null {
   return e.fieldId ? s.fields.byId[e.fieldId] || null : null;
 }
 
-function cscoreParts(s: State, e: Element, f: FieldDef, env: Env): { box: Box; img: HTMLImageElement | null; tintColor: null }[] {
-  const off = param(s, e, 'offset') || { x: 50, y: 0 };
+function cscoreParts(s: State, e: Element, f: FieldDef, env: Env): { box: Box; img: HTMLImageElement | null; variant: number }[] {
+  const off = param(s, e, 'offset') || CSCORE_OFFSET;
   const variants = param(s, e, 'variants') || [];
   const values = cscoreValue(s, e, f);
   const parts = [];
@@ -128,7 +128,7 @@ function cscoreParts(s: State, e: Element, f: FieldDef, env: Env): { box: Box; i
     const img = assetImage(s, variants[values[i]] || null, env);
     const w = img ? img.naturalWidth : CSCORE_DOT;
     const h = img ? img.naturalHeight : CSCORE_DOT;
-    parts.push({ box: { x: e.x + i * off.x, y: e.y + i * off.y, w, h }, img, tintColor: null });
+    parts.push({ box: { x: e.x + i * off.x, y: e.y + i * off.y, w, h }, img, variant: values[i] });
   }
   return parts;
 }
@@ -184,10 +184,20 @@ function drawCScore(g: CanvasRenderingContext2D, s: State, e: Element, f: FieldD
     if (part.img) {
       g.drawImage(part.img, part.box.x, part.box.y);
     } else {
-      g.fillStyle = WHITE;
+      // no image for this variant: the default shape
+      const shape = VARIANT_SHAPES[part.variant] || WHITE;
+      const r = CSCORE_DOT / 2;
       g.beginPath();
-      g.arc(part.box.x + CSCORE_DOT / 2, part.box.y + CSCORE_DOT / 2, CSCORE_DOT / 2, 0, Math.PI * 2);
-      g.fill();
+      if (shape === 'ring') {
+        g.strokeStyle = WHITE;
+        g.lineWidth = 3;
+        g.arc(part.box.x + r, part.box.y + r, r - 1.5, 0, Math.PI * 2);
+        g.stroke();
+      } else {
+        g.fillStyle = shape;
+        g.arc(part.box.x + r, part.box.y + r, r, 0, Math.PI * 2);
+        g.fill();
+      }
     }
   }
 }
@@ -202,14 +212,21 @@ export function drawElement(g: CanvasRenderingContext2D, s: State, e: Element, e
 }
 
 // The whole layout, bottom layer first. `scale` maps scoreboard pixels to canvas pixels.
-export function drawLayout(canvas: HTMLCanvasElement, s: State, layoutId: string, env: Env, scale: number): void {
+// Draws a layout at `scale`, its top left corner at (ox, oy) canvas pixels,
+// cut to the scoreboard's size as OBS shows it.
+export function drawLayout(canvas: HTMLCanvasElement, s: State, layoutId: string, env: Env, scale: number, ox = 0, oy = 0): void {
   const g = canvas.getContext('2d');
   if (!g) return;
   g.setTransform(1, 0, 0, 1, 0, 0);
   g.clearRect(0, 0, canvas.width, canvas.height);
   const l = s.layouts && s.layouts.byId[layoutId];
   if (!l) return;
-  g.setTransform(scale, 0, 0, scale, 0, 0);
+  g.setTransform(scale, 0, 0, scale, ox, oy);
+  if (s.viewport) {
+    g.beginPath();
+    g.rect(0, 0, s.viewport.w, s.viewport.h);
+    g.clip();
+  }
   const els = layoutElements(l);
   for (let i = els.length - 1; i >= 0; i--) {
     g.save();

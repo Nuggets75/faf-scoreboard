@@ -171,6 +171,8 @@ export function normalizeFaf(t, url) {
     type: String(t.bracketType || 'unknown'),
     rounds: swissRounds || t.rounds || 0,
     teams,
+    // before teams are formed (a 1v1 field) the players can be imported as teams
+    players: (t.players || []).map((p) => ({ id: String(p.id), name: String(p.name || '').trim() })).filter((p) => p.name),
     matches: matches.map((m) => { delete m.decider; return m; }),
   };
 }

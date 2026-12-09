@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { addAsset, addFont, addImageElement, deleteFont, reorderFonts, reorderLayers } from '../model/actions';
+import { addAsset, addFont, addImageElement, deleteFont, reorderLayers } from '../model/actions';
 import { elementLabel, ids, layoutElements, list, uid } from '../model/model';
 import { exportPng } from '../render/renderer';
 import type { Env } from '../render/renderer';
@@ -8,65 +8,89 @@ import type { FontEntry, Op } from '../model/types';
 import { useEditor, Window } from './common';
 import { Grip, ImageIcon, Trash, UploadArrow } from './icons';
 
-// Drag and drop reordering for a list: drop on the top or bottom half of a row,
-// or on the strip below the last one.
-function useReorder(order: string[], commit: (order: string[]) => void) {
+// Reordering by dragging a row: while dragging, the gap nearest the pointer
+// anywhere over the list is the drop place (one line between two rows, or
+// above the first, or below the last). No need to hit a row exactly.
+function useReorder(order: string[], commit: (order: string[]) => void, onClick: (id: string) => void) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const press = useRef<{ id: string; y: number; pointer: number } | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
-  const [over, setOver] = useState<{ id: string | null; after: boolean } | null>(null);
-  function drop() {
-    if (!dragging || !over) return;
-    const rest = order.filter((x) => x !== dragging);
-    let at = over.id === null ? rest.length : rest.indexOf(over.id) + (over.after ? 1 : 0);
-    if (at < 0) at = rest.length;
-    rest.splice(at, 0, dragging);
-    if (rest.join() !== order.join()) commit(rest);
+  const [gap, setGap] = useState<number | null>(null);
+
+  // the gap index (0 = above the first row) nearest to a pointer height
+  function gapAt(clientY: number): number {
+    const rows = listRef.current ? Array.from(listRef.current.querySelectorAll<HTMLElement>('[data-row]')) : [];
+    let g = 0;
+    for (const r of rows) {
+      const b = r.getBoundingClientRect();
+      if (clientY > b.top + b.height / 2) g++;
+    }
+    return g;
   }
+
   function rowProps(id: string) {
     return {
-      draggable: true,
-      onDragStart: (ev: React.DragEvent) => {
-        ev.dataTransfer.effectAllowed = 'move';
-        ev.dataTransfer.setData('text/plain', id);
-        setDragging(id);
+      'data-row': id,
+      onPointerDown: (ev: React.PointerEvent) => {
+        if (ev.button !== 0) return;
+        press.current = { id, y: ev.clientY, pointer: ev.pointerId };
+        (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId);
       },
-      onDragOver: (ev: React.DragEvent) => {
-        if (!dragging) return;
-        ev.preventDefault();
-        const r = (ev.currentTarget as HTMLElement).getBoundingClientRect();
-        setOver({ id, after: ev.clientY > r.top + r.height / 2 });
+      onPointerMove: (ev: React.PointerEvent) => {
+        const p = press.current;
+        if (!p) return;
+        if (!dragging && Math.abs(ev.clientY - p.y) < 4) return;
+        if (!dragging) setDragging(p.id);
+        setGap(gapAt(ev.clientY));
+        // near the edge of a scrolled list: scroll along
+        const box = listRef.current;
+        if (box) {
+          const b = box.getBoundingClientRect();
+          if (ev.clientY < b.top + 24) box.scrollTop -= 10;
+          else if (ev.clientY > b.bottom - 24) box.scrollTop += 10;
+        }
       },
-      onDrop: (ev: React.DragEvent) => {
-        ev.preventDefault();
-        drop();
+      onPointerUp: () => {
+        const p = press.current;
+        press.current = null;
+        if (!p) return;
+        if (!dragging) {
+          onClick(p.id);
+          return;
+        }
+        if (gap !== null) {
+          const from = order.indexOf(p.id);
+          const rest = order.filter((x) => x !== p.id);
+          // a gap below the dragged row counts one fewer once it is lifted out
+          const at = gap > from ? gap - 1 : gap;
+          rest.splice(at, 0, p.id);
+          if (rest.join() !== order.join()) commit(rest);
+        }
         setDragging(null);
-        setOver(null);
+        setGap(null);
       },
-      onDragEnd: () => {
+      onPointerCancel: () => {
+        press.current = null;
         setDragging(null);
-        setOver(null);
+        setGap(null);
       },
     };
   }
-  function cls(id: string): string {
-    if (dragging === id) return ' dragging';
-    if (!over || over.id !== id || !dragging) return '';
-    return over.after ? ' drag-over-bottom' : ' drag-over-top';
+
+  // the line showing where the row lands
+  function lineTop(): number | null {
+    if (gap === null || !listRef.current) return null;
+    const rows = Array.from(listRef.current.querySelectorAll<HTMLElement>('[data-row]'));
+    if (!rows.length) return null;
+    const base = listRef.current.getBoundingClientRect().top - listRef.current.scrollTop;
+    if (gap >= rows.length) {
+      const b = rows[rows.length - 1].getBoundingClientRect();
+      return b.bottom - base + 3;
+    }
+    return rows[gap].getBoundingClientRect().top - base - 4;
   }
-  const endProps = {
-    onDragOver: (ev: React.DragEvent) => {
-      if (!dragging) return;
-      ev.preventDefault();
-      setOver({ id: null, after: true });
-    },
-    onDrop: (ev: React.DragEvent) => {
-      ev.preventDefault();
-      drop();
-      setDragging(null);
-      setOver(null);
-    },
-  };
-  const endCls = 'drop-end' + (dragging && over && over.id === null ? ' drag-over-top' : '');
-  return { rowProps, cls, endProps, endCls, active: !!dragging };
+
+  return { listRef, rowProps, dragging, lineTop };
 }
 
 export function ElementManager(props: { env: Env }) {
@@ -76,9 +100,9 @@ export function ElementManager(props: { env: Env }) {
   const elements = layout ? layoutElements(layout) : [];
   const imageRef = useRef<HTMLInputElement>(null);
   const [fontDialog, setFontDialog] = useState(false);
-  const layers = useReorder(elements.map((e) => e.id), (order) => apply(reorderLayers(layoutId, order)));
+  const layers = useReorder(elements.map((e) => e.id), (order) => apply(reorderLayers(layoutId, order)), (id) => ctx.toggleElement(id));
   const fonts = list(s.fonts);
-  const fontOrder = useReorder(ids(s.fonts), (order) => apply(reorderFonts(order)));
+  const line = layers.dragging ? layers.lineTop() : null;
 
   async function uploadImage(file: File) {
     try {
@@ -108,44 +132,41 @@ export function ElementManager(props: { env: Env }) {
     <div className="panel em" data-testid="element-manager">
       <div className="title">Element Manager</div>
       <div className="hr" />
-      <div className="layers">
+      <div className={'layers' + (layers.dragging ? ' reordering' : '')} ref={layers.listRef} data-testid="layers">
         {elements.map((e) => {
           const red = ctx.eraser && !!ctx.hoverField && e.fieldId === ctx.hoverField;
           return (
             <div key={e.id} {...layers.rowProps(e.id)}
-              className={'layer' + layers.cls(e.id) + (red ? ' red' : '') + (ctx.selected === e.id ? ' sel' : '')}
-              onClick={() => { ctx.select(e.id); ctx.openDetails(e.id); }} data-testid="layer">
-              <span className="grip"><Grip /></span>
+              className={'layer' + (layers.dragging === e.id ? ' dragging' : '') + (red ? ' red' : '') + (ctx.selected === e.id ? ' sel' : '')}
+              data-testid="layer">
+              <span className="grip"><Grip size={18} /></span>
               <span className="name">{elementLabel(s, e)}</span>
             </div>
           );
         })}
-        {elements.length > 0 && <div className={layers.endCls} {...layers.endProps} />}
+        {line !== null && <div className="drop-line" style={{ top: line }} data-testid="drop-line" />}
         {!elements.length && <div className="note" style={{ textAlign: 'center', padding: '6px 14px' }}>Nothing placed in this layout yet.</div>}
+        {fonts.length > 0 && (
+          <div className="fonts-list">
+            <div className="subtitle small-sub">Fonts</div>
+            {fonts.map((f) => {
+              const used = Object.values(s.layouts.byId).some((l) => Object.values(l.elements).some((e) => e.p.font === f.family))
+                || Object.values(s.sync).some((p) => p.font === f.family);
+              return (
+                <div key={f.id} className="font-row" data-testid="font-row">
+                  <span className="name" style={{ fontFamily: '"' + f.family + '", ' + 'var(--ui-font)' }}>{f.family}</span>
+                  <span className="kind">{f.kind === 'google' ? 'Google' : 'File'}</span>
+                  <button className="icon-btn" title={'Remove ' + f.family}
+                    onClick={() => {
+                      ctx.confirm(<>Remove the font {f.family}?{used ? <><br />Text using it falls back to the default font.</> : null}</>,
+                        () => apply(deleteFont(s, f.id)), 'REMOVE');
+                    }}><Trash size={16} /></button>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
-      {fonts.length > 0 && (
-        <div className="fonts-list">
-          <div className="subtitle small-sub">Fonts</div>
-          {fonts.map((f) => {
-            const used = Object.values(s.layouts.byId).some((l) => Object.values(l.elements).some((e) => e.p.font === f.family))
-              || Object.values(s.sync).some((p) => p.font === f.family);
-            return (
-              <div key={f.id} {...fontOrder.rowProps(f.id)} className={'layer' + fontOrder.cls(f.id)} data-testid="font-row">
-                <span className="grip"><Grip /></span>
-                <span className="name" style={{ fontFamily: '"' + f.family + '", ' + 'var(--ui-font)' }}>{f.family}</span>
-                <span className="kind">{f.kind === 'google' ? 'Google' : 'File'}</span>
-                <button className="icon-btn" title={'Remove ' + f.family}
-                  onClick={(ev) => {
-                    ev.stopPropagation();
-                    ctx.confirm(<>Remove the font {f.family}?{used ? <><br />Text using it falls back to the default font.</> : null}</>,
-                      () => apply(deleteFont(s, f.id)), 'REMOVE');
-                  }}><Trash size={16} /></button>
-              </div>
-            );
-          })}
-          <div className={fontOrder.endCls} {...fontOrder.endProps} />
-        </div>
-      )}
       <div className="big-icons">
         <button className="big-icon" title="Upload an image to the scoreboard" onClick={() => imageRef.current?.click()} data-testid="upload-image">
           <ImageIcon size={30} /><UploadArrow size={13} />

@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { addAsset, addSet, deleteSet, renameSet, setAText, setValue } from '../model/actions';
-import { fieldLabel, isRouted, list, orderedSets, teamLabel } from '../model/model';
+import { colorValue, fieldLabel, isRouted, list, orderedSets, teamLabel, WHITE } from '../model/model';
 import type { FieldDef, ScoreSet, ScoreValue } from '../model/types';
 import { ColorControl } from './ColorPicker';
 import { NumberInput, useEditor } from './common';
@@ -149,10 +149,11 @@ function ValueRow(props: { set: ScoreSet; f: FieldDef }) {
       </span>
     );
   } else if (f.type === 'color') {
-    const hex = typeof v === 'string' && /^#[0-9A-F]{6}$/i.test(v) ? v.toUpperCase() : null;
+    // white until a colour is picked
+    const hex = colorValue(v);
     control = (
-      <ColorControl value={hex ? { hex } : null} shown={hex} allowNone
-        onChange={(c) => put(c && c.hex ? c.hex : null)} />
+      <ColorControl value={{ hex }} shown={hex} pickerKey={set.id + ':' + f.id} testId={'color-' + f.n}
+        onChange={(c) => put(c && c.hex ? c.hex : WHITE)} />
     );
   } else if (f.type === 'image') {
     const asset = typeof v === 'string' ? s.assets[v] : null;

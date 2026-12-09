@@ -1,64 +1,57 @@
 import { useEffect, useRef, useState } from 'react';
-import { FAF_COLORS, hexValue } from '../model/model';
+import { cleanHexInput, FAF_COLORS, hexValue } from '../model/model';
 import type { ColorRef } from '../model/types';
-import { HexInput, useEditor } from './common';
+import { useEditor } from './common';
 import type { PickerRequest } from './common';
 import { Pencil } from './icons';
 
-// The 19 FAF player colours in a 4 x 5 grid, the 20th button a custom code.
-// Picking a colour shows its code in the hex field; the custom button moves
-// the focus there.
+// The 19 FAF player colours in a 4 x 5 grid; the 20th button, the pencil,
+// moves the cursor to the row's own code field for a custom colour.
 export function ColorPicker(props: { req: PickerRequest; onClose: () => void }) {
-  const { req } = props;
+  const { req, onClose } = props;
   const ref = useRef<HTMLDivElement>(null);
   const current = req.value && req.value.hex ? req.value.hex.toUpperCase() : '';
-  const preset = FAF_COLORS.some((c) => c.hex === current);
-  const [custom, setCustom] = useState(!!current && !preset);
-  const [hex, setHex] = useState(current || '#FFFFFF');
 
   useEffect(() => {
     function outside(e: MouseEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        // a code typed but not yet confirmed still counts
-        const a = document.activeElement as HTMLElement | null;
-        if (a && ref.current.contains(a)) a.blur();
-        props.onClose();
-      }
+      const t = e.target as Node;
+      // the swatch it came from toggles it itself
+      if (ref.current && !ref.current.contains(t) && !req.anchorEl.contains(t)) onClose();
     }
     function key(e: KeyboardEvent) {
-      if (e.key === 'Escape') props.onClose();
+      if (e.key === 'Escape') onClose();
     }
-    const t = window.setTimeout(() => document.addEventListener('mousedown', outside), 0);
+    document.addEventListener('mousedown', outside);
     document.addEventListener('keydown', key);
     return () => {
-      window.clearTimeout(t);
       document.removeEventListener('mousedown', outside);
       document.removeEventListener('keydown', key);
     };
-  }, [props]);
+  }, [req, onClose]);
 
-  const left = Math.min(window.innerWidth - 210, Math.max(4, req.anchor.right - 200));
-  const top = req.anchor.bottom + 210 > window.innerHeight ? Math.max(4, req.anchor.top - 214 - (req.links && req.links.length ? 34 : 0)) : req.anchor.bottom + 4;
+  const a = req.anchorEl.getBoundingClientRect();
+  const extra = (req.links && req.links.length) || req.allowNone ? 36 : 0;
+  const left = Math.min(window.innerWidth - 214, Math.max(4, a.left - 4));
+  const top = a.bottom + 216 + extra > window.innerHeight ? Math.max(4, a.top - 214 - extra) : a.bottom + 4;
 
   function pick(v: ColorRef | null) {
     req.onPick(v);
-    props.onClose();
+    onClose();
   }
 
   return (
     <div className="picker" ref={ref} style={{ left, top }} data-testid="color-picker">
       <div className="grid">
         {FAF_COLORS.map((c) => (
-          <button key={c.hex} className={'cell' + (current === c.hex && !custom ? ' on' : '')} style={{ background: c.hex }} title={c.name + ' ' + c.hex}
-            onClick={() => { setHex(c.hex); pick({ hex: c.hex }); }} />
+          <button key={c.hex} className={'cell' + (current === c.hex ? ' on' : '')} style={{ background: c.hex }} title={c.name + ' ' + c.hex}
+            onClick={() => pick({ hex: c.hex })} />
         ))}
-        <button className={'cell custom' + (custom ? ' on' : '')} title="Custom colour" onClick={() => setCustom(true)}><Pencil size={18} /></button>
+        <button className="cell custom" title="Custom colour: type its code" data-testid="picker-custom"
+          onClick={() => {
+            onClose();
+            req.onCustom();
+          }}><Pencil size={18} /></button>
       </div>
-      {custom && (
-        <div className="hexrow">
-          <HexInput value={hex} autoFocus testId="picker-hex" onCommit={(v) => { setHex(v); req.onPick({ hex: hexValue(v) }); }} />
-        </div>
-      )}
       {(req.links && req.links.length > 0) || req.allowNone ? (
         <div className="links">
           {req.allowNone && <button className={!req.value ? 'on' : ''} onClick={() => pick(null)}>None</button>}
@@ -72,20 +65,61 @@ export function ColorPicker(props: { req: PickerRequest; onClose: () => void }) 
   );
 }
 
-// A colour value shown as swatch and code (or the colour field it follows).
+// A colour: the swatch opens the picker (and closes it again), the code next
+// to it can always be typed in. A colour that follows a colour field shows
+// that field's name until a code is typed over it.
 export function ColorControl(props: {
   value: ColorRef | null; shown: string | null; links?: { id: string; label: string }[]; allowNone?: boolean;
-  onChange: (v: ColorRef | null) => void; testId?: string;
+  onChange: (v: ColorRef | null) => void; testId?: string; pickerKey: string;
 }) {
   const { picker } = useEditor();
+  const swatch = useRef<HTMLButtonElement>(null);
+  const input = useRef<HTMLInputElement>(null);
   const label = props.value && props.value.field
     ? (props.links || []).find((l) => l.id === props.value!.field)?.label || 'Color'
-    : props.value && props.value.hex ? props.value.hex.toUpperCase() : 'None';
+    : props.value && props.value.hex ? props.value.hex.toUpperCase() : (props.allowNone ? 'None' : '#FFFFFF');
+  const [text, setText] = useState(label);
+  const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    if (!editing) setText(label);
+  }, [label, editing]);
+
+  function commit() {
+    setEditing(false);
+    if (text === label) return;
+    const hex = hexValue(text);
+    setText(hex);
+    props.onChange({ hex });
+  }
+
   return (
-    <span className="swatch-in" data-testid={props.testId}
-      onClick={(e) => picker({ anchor: (e.currentTarget as HTMLElement).getBoundingClientRect(), value: props.value, links: props.links, allowNone: props.allowNone, onPick: props.onChange })}>
-      <span className="sw" style={{ background: props.shown || 'repeating-linear-gradient(45deg,#555 0 4px,#333 4px 8px)' }} />
-      <span className="hex">{label}</span>
+    <span className="swatch-in" data-testid={props.testId}>
+      <button className="sw" ref={swatch} title="Pick a colour" data-testid={props.testId ? props.testId + '-swatch' : undefined}
+        style={{ background: props.shown || 'repeating-linear-gradient(45deg,#555 0 4px,#333 4px 8px)' }}
+        onClick={() => picker({
+          key: props.pickerKey, anchorEl: swatch.current!, value: props.value, links: props.links, allowNone: props.allowNone,
+          onPick: props.onChange,
+          onCustom: () => {
+            setEditing(true);
+            setText('#');
+            window.setTimeout(() => input.current && input.current.focus(), 0);
+          },
+        })} />
+      <input className="hex" ref={input} value={text} spellCheck={false} data-testid={props.testId ? props.testId + '-hex' : undefined}
+        onFocus={(e) => {
+          setEditing(true);
+          e.target.select();
+        }}
+        onBlur={commit}
+        onChange={(e) => setText(cleanHexInput(e.target.value))}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+          if (e.key === 'Escape') {
+            setText(label);
+            setEditing(false);
+            (e.target as HTMLInputElement).blur();
+          }
+        }} />
     </span>
   );
 }

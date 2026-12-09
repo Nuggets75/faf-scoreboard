@@ -1,16 +1,19 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { createProject, listProjects, login, openProject, Project } from './sync/project';
+import { createProject, linkInfo, listProjects, login, openProject, Project, recentProjects } from './sync/project';
 import { Editor } from './ui/Editor';
 
 type Page =
   | { kind: 'loading' }
   | { kind: 'error'; msg: string }
   | { kind: 'missing' }
+  | { kind: 'visitor' }
   | { kind: 'password'; id: string }
   | { kind: 'editor'; project: Project };
 
-// "/" opens the project used last on this PC (a new one if there is none);
-// "/p/<id>" opens that project.
+// "/p/<id>" opens that project. "/" on the PC running the app opens the
+// project used last there (a new one if there is none); on a server it starts
+// a new project; on another PC reaching someone's app it only explains that
+// the editor link is needed, so nobody ends up in an empty project by mistake.
 export function App() {
   const [page, setPage] = useState<Page>({ kind: 'loading' });
 
@@ -32,7 +35,12 @@ export function App() {
     }
     (async () => {
       try {
-        const list = await listProjects();
+        const info = await linkInfo();
+        if (info.desktop && !info.host) {
+          setPage({ kind: 'visitor' });
+          return;
+        }
+        const list = info.host ? await listProjects() : null;
         const id = list && list.length ? list[0].id : await createProject();
         history.replaceState(null, '', '/p/' + id);
         await open(id);
@@ -44,6 +52,23 @@ export function App() {
 
   if (page.kind === 'loading') return <div className="gate"><div className="note">Loading...</div></div>;
   if (page.kind === 'error') return <div className="gate"><div className="note">{page.msg}</div></div>;
+  if (page.kind === 'visitor') {
+    const recent = recentProjects();
+    return (
+      <div className="gate">
+        <div className="panel" data-testid="visitor">
+          <div className="title">FAF Scoreboard</div>
+          <div className="msg">To edit a scoreboard, open the editor link you were sent. It ends in /p/ and the project's code.</div>
+          {recent.length > 0 && (
+            <div className="recent">
+              <div className="msg">Opened in this browser before:</div>
+              {recent.slice(0, 8).map((r) => <a key={r.id} className="btn" href={'/p/' + r.id}>{r.name || 'Project'}</a>)}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
   if (page.kind === 'missing') {
     return (
       <div className="gate">

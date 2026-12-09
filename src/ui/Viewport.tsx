@@ -5,10 +5,14 @@ import type { Element } from '../model/types';
 import { drawLayout, elementBox, measureContext } from '../render/renderer';
 import type { Box, Env } from '../render/renderer';
 import { NumberInput, useEditor } from './common';
-import { ProjectsButton } from './Projects';
+import { ResetView } from './icons';
 
 const SNAP_PX = 6;   // screen pixels
+const ZOOM_MIN = 0.3;
+const ZOOM_MAX = 4;
+const KEEP = 0.05;   // this much of the scoreboard always stays on screen
 type Bg = 'black' | 'white' | 'checkers';
+interface View { z: number; x: number; y: number }
 
 interface Drag {
   kind: 'move' | 'resize';
@@ -20,6 +24,7 @@ interface Drag {
   box: Box;
   handle?: string;
   moved: boolean;
+  wasSelected: boolean;
 }
 
 function isImageLike(s: ReturnType<typeof useEditor>['s'], e: Element): boolean {
@@ -44,11 +49,27 @@ export function Viewport(props: { env: Env; version: number }) {
   const [drag, setDrag] = useState<Drag | null>(null);
   const [guides, setGuides] = useState<{ x: number[]; y: number[] }>({ x: [], y: [] });
   const [hover, setHover] = useState<string | null>(null);
+  // null: the default view, fitted to the space; a zoom or pan makes it the user's
+  const [userView, setUserView] = useState<View | null>(null);
+  const pan = useRef<{ x: number; y: number; vx: number; vy: number } | null>(null);
 
   const vw = s.viewport.w;
   const vh = s.viewport.h;
-  const scale = Math.min(1, (stage.w - 80) / vw, (stage.h - 40) / vh);
+  const fit: View = { z: Math.max(ZOOM_MIN, Math.min(1, (stage.w - 80) / vw, (stage.h - 40) / vh)), x: 40, y: 6 };
+  const view = userView ? clampView(userView) : fit;
+  const scale = view.z;
   const dpr = window.devicePixelRatio || 1;
+
+  // at least 5 percent of the scoreboard stays in sight
+  function clampView(v: View): View {
+    const w = vw * v.z;
+    const h = vh * v.z;
+    return {
+      z: v.z,
+      x: Math.min(stage.w - w * KEEP, Math.max(-w * (1 - KEEP), v.x)),
+      y: Math.min(stage.h - h * KEEP, Math.max(-h * (1 - KEEP), v.y)),
+    };
+  }
   const layout = s.layouts.byId[layoutId];
   const elements = layout ? layoutElements(layout) : [];   // top first
 
@@ -62,15 +83,53 @@ export function Viewport(props: { env: Env; version: number }) {
     return () => ro.disconnect();
   }, []);
 
+  // the canvas covers the whole stage; the scoreboard is drawn where the view puts it
   useEffect(() => {
     const c = canvasRef.current;
     if (!c) return;
-    const w = Math.max(1, Math.round(vw * scale * dpr));
-    const h = Math.max(1, Math.round(vh * scale * dpr));
+    const w = Math.max(1, Math.round(stage.w * dpr));
+    const h = Math.max(1, Math.round(stage.h * dpr));
     if (c.width !== w) c.width = w;
     if (c.height !== h) c.height = h;
-    drawLayout(c, s, layoutId, props.env, scale * dpr);
+    drawLayout(c, s, layoutId, props.env, scale * dpr, view.x * dpr, view.y * dpr);
   });
+
+  // mouse wheel over the stage zooms around the pointer (not over panels: they sit above it)
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    function wheel(ev: WheelEvent) {
+      ev.preventDefault();
+      const r = el!.getBoundingClientRect();
+      const px = ev.clientX - r.left;
+      const py = ev.clientY - r.top;
+      const cur = view;
+      const z = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, cur.z * Math.exp(-ev.deltaY * 0.0015)));
+      const k = z / cur.z;
+      setUserView(clampView({ z, x: px - (px - cur.x) * k, y: py - (py - cur.y) * k }));
+    }
+    el.addEventListener('wheel', wheel, { passive: false });
+    return () => el.removeEventListener('wheel', wheel);
+  });
+
+  // right mouse button held over the stage moves the view
+  function stageDown(ev: React.PointerEvent) {
+    if (ev.button === 2) {
+      ev.preventDefault();
+      pan.current = { x: ev.clientX, y: ev.clientY, vx: view.x, vy: view.y };
+      (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId);
+      return;
+    }
+    // a left click on the empty space around the scoreboard deselects
+    if (ev.button === 0 && !(ev.target as HTMLElement).closest('.viewport-hit')) ctx.select(null);
+  }
+  function stageMove(ev: React.PointerEvent) {
+    if (!pan.current) return;
+    setUserView(clampView({ z: view.z, x: pan.current.vx + ev.clientX - pan.current.x, y: pan.current.vy + ev.clientY - pan.current.y }));
+  }
+  function stageUp() {
+    pan.current = null;
+  }
 
   const boxes = useMemo(() => {
     const g = measureContext();
@@ -82,8 +141,8 @@ export function Viewport(props: { env: Env; version: number }) {
   }, [s, layoutId, props.version]);
 
   function boardPoint(ev: { clientX: number; clientY: number }) {
-    const r = canvasRef.current!.getBoundingClientRect();
-    return { x: (ev.clientX - r.left) / scale, y: (ev.clientY - r.top) / scale };
+    const r = stageRef.current!.getBoundingClientRect();
+    return { x: (ev.clientX - r.left - view.x) / scale, y: (ev.clientY - r.top - view.y) / scale };
   }
 
   function hit(x: number, y: number): Element | null {
@@ -132,14 +191,15 @@ export function Viewport(props: { env: Env; version: number }) {
     const target = (ev.target as HTMLElement).dataset.handle;
     const sel = ctx.selected ? elements.find((e) => e.id === ctx.selected) : null;
     if (target && sel) {
-      setDrag({ kind: 'resize', id: sel.id, startX: p.x, startY: p.y, ex: sel.x, ey: sel.y, box: boxes[sel.id], handle: target, moved: false });
+      setDrag({ kind: 'resize', id: sel.id, startX: p.x, startY: p.y, ex: sel.x, ey: sel.y, box: boxes[sel.id], handle: target, moved: false, wasSelected: true });
       (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId);
       return;
     }
     const e = hit(p.x, p.y);
+    const wasSelected = !!e && ctx.selected === e.id;
     ctx.select(e ? e.id : null);
     if (!e) return;
-    setDrag({ kind: 'move', id: e.id, startX: p.x, startY: p.y, ex: e.x, ey: e.y, box: boxes[e.id], moved: false });
+    setDrag({ kind: 'move', id: e.id, startX: p.x, startY: p.y, ex: e.x, ey: e.y, box: boxes[e.id], moved: false, wasSelected });
     (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId);
   }
 
@@ -198,8 +258,13 @@ export function Viewport(props: { env: Env; version: number }) {
     apply(moveElement(layoutId, e.id, x, y).concat(setParam(s, layoutId, e, 'box', { w, h: hh })));
   }
 
+  // a click (no drag): opens the element's details, or, on the selected element,
+  // deselects it and closes them
   function up() {
-    if (drag && !drag.moved) ctx.openDetails(drag.id);
+    if (drag && !drag.moved && drag.kind === 'move') {
+      if (drag.wasSelected) ctx.toggleElement(drag.id);
+      else ctx.openDetails(drag.id);
+    }
     setDrag(null);
     setGuides({ x: [], y: [] });
   }
@@ -259,14 +324,17 @@ export function Viewport(props: { env: Env; version: number }) {
           <button className={'bg-choice bg-white' + (bg === 'white' ? ' on' : '')} onClick={() => setBackground('white')} title="White" />
           <button className={'bg-choice bg-checkers' + (bg === 'checkers' ? ' on' : '')} onClick={() => setBackground('checkers')} title="Checkers" />
         </div>
-        <ProjectsButton />
+        <div className="tool view-tool">
+          <button className="icon-btn" onClick={() => setUserView(null)} title="Reset the view" data-testid="reset-view"><ResetView size={21} /></button>
+          <span className="zoom" data-testid="zoom" title="Zoom: mouse wheel over the viewport. Move the view: hold the right mouse button.">{Math.round(scale * 100)}%</span>
+        </div>
       </div>
-      <div className="stage" ref={stageRef}>
-        <div className="viewport-wrap" style={{ width: vw * scale, height: vh * scale }} data-testid="viewport">
-          <div className={'viewport-bg ' + bg} />
-          <canvas ref={canvasRef} className="viewport-canvas" style={{ width: vw * scale, height: vh * scale }} data-testid="viewport-canvas" />
+      <div className={'stage' + (pan.current ? ' panning' : '')} ref={stageRef} data-testid="stage"
+        onPointerDown={stageDown} onPointerMove={stageMove} onPointerUp={stageUp} onContextMenu={(e) => e.preventDefault()}>
+        <div className={'viewport-bg ' + bg} style={{ left: view.x, top: view.y, width: vw * scale, height: vh * scale }} />
+        <canvas ref={canvasRef} className="viewport-canvas" style={{ width: stage.w, height: stage.h }} data-testid="viewport-canvas" />
+        <div className="viewport-wrap" style={{ left: view.x, top: view.y, width: vw * scale, height: vh * scale }} data-testid="viewport">
           <div className="viewport-hit" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerLeave={() => setHover(null)}
-            onDoubleClick={() => sel && ctx.openDetails(sel.id)}
             style={{ cursor: drag ? (drag.kind === 'resize' ? cursor[drag.handle || 'se'] : 'grabbing') : hover ? 'grab' : 'default' }}>
             {hover && hover !== ctx.selected && boxes[hover] && !drag && (
               <div className="hover-box" style={boxStyle(boxes[hover], scale)} title={layout ? elementLabel(s, layout.elements[hover]) : ''} />
@@ -279,7 +347,6 @@ export function Viewport(props: { env: Env; version: number }) {
             {guides.x.map((x, i) => <div key={'x' + i} className="guide-v" style={{ left: x * scale }} />)}
             {guides.y.map((y, i) => <div key={'y' + i} className="guide-h" style={{ top: y * scale }} />)}
           </div>
-          {scale < 1 && <div className="zoom-note">{Math.round(scale * 100)} percent</div>}
         </div>
       </div>
     </>
