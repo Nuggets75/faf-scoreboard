@@ -221,6 +221,9 @@ export function drawLayout(canvas: HTMLCanvasElement, s: State, layoutId: string
   g.clearRect(0, 0, canvas.width, canvas.height);
   const l = s.layouts && s.layouts.byId[layoutId];
   if (!l) return;
+  // the clip is undone afterwards: a clip left on the context would cut every
+  // later frame (and its clearRect) to where the scoreboard was before
+  g.save();
   g.setTransform(scale, 0, 0, scale, ox, oy);
   if (s.viewport) {
     g.beginPath();
@@ -237,6 +240,7 @@ export function drawLayout(canvas: HTMLCanvasElement, s: State, layoutId: string
     }
     g.restore();
   }
+  g.restore();
 }
 
 // The scoreboard as a PNG with a transparent background.
