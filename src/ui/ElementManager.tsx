@@ -1,19 +1,19 @@
 import { useRef, useState } from 'react';
-import { addAsset, addFont, addImageElement, deleteFont, reorderLayers } from '../model/actions';
-import { elementLabel, ids, layoutElements, list, uid } from '../model/model';
+import { addAsset, addFont, addImageElement, deleteFont, reorderLayers, setHidden } from '../model/actions';
+import { elementLabel, elementTitle, ids, layoutElements, list, uid } from '../model/model';
 import { exportPng } from '../render/renderer';
 import type { Env } from '../render/renderer';
 import { familyFromFile, parseGoogleEmbed } from '../render/fonts';
 import type { FontEntry, Op } from '../model/types';
 import { useEditor, Window } from './common';
-import { Grip, ImageIcon, Trash, UploadArrow } from './icons';
+import { Eye, Grip, ImageIcon, Trash, UploadArrow } from './icons';
 
 // Reordering by dragging a row: while dragging, the gap nearest the pointer
 // anywhere over the list is the drop place (one line between two rows, or
 // above the first, or below the last). No need to hit a row exactly.
-function useReorder(order: string[], commit: (order: string[]) => void, onClick: (id: string) => void) {
+function useReorder(order: string[], commit: (order: string[]) => void, onClick: (id: string, shift: boolean) => void) {
   const listRef = useRef<HTMLDivElement>(null);
-  const press = useRef<{ id: string; y: number; pointer: number } | null>(null);
+  const press = useRef<{ id: string; y: number; pointer: number; shift: boolean } | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
   const [gap, setGap] = useState<number | null>(null);
 
@@ -32,8 +32,8 @@ function useReorder(order: string[], commit: (order: string[]) => void, onClick:
     return {
       'data-row': id,
       onPointerDown: (ev: React.PointerEvent) => {
-        if (ev.button !== 0) return;
-        press.current = { id, y: ev.clientY, pointer: ev.pointerId };
+        if (ev.button !== 0 || (ev.target as HTMLElement).closest('button')) return;
+        press.current = { id, y: ev.clientY, pointer: ev.pointerId, shift: ev.shiftKey };
         (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId);
       },
       onPointerMove: (ev: React.PointerEvent) => {
@@ -55,7 +55,7 @@ function useReorder(order: string[], commit: (order: string[]) => void, onClick:
         press.current = null;
         if (!p) return;
         if (!dragging) {
-          onClick(p.id);
+          onClick(p.id, p.shift);
           return;
         }
         if (gap !== null) {
@@ -100,7 +100,10 @@ export function ElementManager(props: { env: Env }) {
   const elements = layout ? layoutElements(layout) : [];
   const imageRef = useRef<HTMLInputElement>(null);
   const [fontDialog, setFontDialog] = useState(false);
-  const layers = useReorder(elements.map((e) => e.id), (order) => apply(reorderLayers(layoutId, order)), (id) => ctx.toggleElement(id));
+  // a click opens an element's details; shift click adds it to the selection
+  // (or takes it out) without opening them, to move several at once
+  const layers = useReorder(elements.map((e) => e.id), (order) => apply(reorderLayers(layoutId, order)),
+    (id, shift) => (shift ? ctx.toggleSelect(id) : ctx.toggleElement(id)));
   const fonts = list(s.fonts);
   const line = layers.dragging ? layers.lineTop() : null;
 
@@ -137,10 +140,13 @@ export function ElementManager(props: { env: Env }) {
           const red = ctx.eraser && !!ctx.hoverField && e.fieldId === ctx.hoverField;
           return (
             <div key={e.id} {...layers.rowProps(e.id)}
-              className={'layer' + (layers.dragging === e.id ? ' dragging' : '') + (red ? ' red' : '') + (ctx.selected === e.id ? ' sel' : '')}
-              data-testid="layer">
+              className={'layer' + (layers.dragging === e.id ? ' dragging' : '') + (red ? ' red' : '') + (ctx.selection.indexOf(e.id) >= 0 ? ' sel' : '')
+                + (e.hidden ? ' hidden-el' : '')}
+              data-testid="layer" title={elementTitle(s, e) + (e.hidden ? ' - hidden' : '')}>
               <span className="grip"><Grip size={18} /></span>
               <span className="name">{elementLabel(s, e)}</span>
+              <button className="icon-btn eye" title={e.hidden ? 'Hidden: click to show it again' : 'Hide it (in the editor and, once pushed, on the stream)'}
+                data-testid="layer-eye" onClick={() => apply(setHidden(layoutId, [e.id], !e.hidden))}><Eye off={e.hidden} /></button>
             </div>
           );
         })}
@@ -150,7 +156,8 @@ export function ElementManager(props: { env: Env }) {
           <div className="fonts-list">
             <div className="subtitle small-sub">Fonts</div>
             {fonts.map((f) => {
-              const used = Object.values(s.layouts.byId).some((l) => Object.values(l.elements).some((e) => e.p.font === f.family))
+              const used = Object.values(s.layouts.byId).some((l) => Object.values(l.elements).some((e) => e.p.font === f.family)
+                || Object.values(l.sync || {}).some((p) => p.font === f.family))
                 || Object.values(s.sync).some((p) => p.font === f.family);
               return (
                 <div key={f.id} className="font-row" data-testid="font-row">

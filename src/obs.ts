@@ -1,6 +1,7 @@
 // The OBS browser source: only the scoreboard as last pushed, on a
-// transparent background, redrawn on every push.
-import { drawLayout } from './render/renderer';
+// transparent background, redrawn on every push. A push shows once its
+// images and fonts are loaded, so nothing half drawn flashes on the stream.
+import { drawLayout, preload } from './render/renderer';
 import { setFontListener, syncFonts } from './render/fonts';
 import type { State } from './model/types';
 
@@ -9,6 +10,8 @@ const canvas = document.getElementById('board') as HTMLCanvasElement;
 let state: State | null = null;
 let layoutId = '';
 let frame = 0;
+let arriving = 0;   // the newest push; an older one still loading is dropped
+const PRELOAD_MS = 3000;
 
 const env = {
   assetUrl: (id: string) => '/a/' + embedId + '/' + id,
@@ -39,8 +42,14 @@ setFontListener(redraw);
 
 function connect(): void {
   const es = new EventSource('/api/obs/' + embedId + '/events');
-  es.addEventListener('published', (ev) => {
+  es.addEventListener('published', async (ev) => {
     const pub = JSON.parse((ev as MessageEvent).data);
+    const mine = ++arriving;
+    if (pub) {
+      syncFonts(pub.state, env.assetUrl);
+      await preload(pub.state, env, PRELOAD_MS);
+      if (mine !== arriving) return;
+    }
     state = pub ? pub.state : null;
     layoutId = pub ? pub.layoutId : '';
     redraw();

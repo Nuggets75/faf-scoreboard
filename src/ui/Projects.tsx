@@ -19,7 +19,9 @@ function token(id: string): string {
 }
 
 // The project overview inside the layout manager. On the PC running the app:
-// every project on it. Anywhere else: the projects opened in this browser.
+// every project on it, and deleting deletes. Anywhere else (a server, or
+// another PC): the projects opened in this browser, and the bin only takes
+// one off this list; on a server the server's owner deletes projects.
 export function ProjectList() {
   const ctx = useEditor();
   const { project } = ctx;
@@ -37,8 +39,7 @@ export function ProjectList() {
     reload();
   }, [project.name]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // a PC reaching someone else's app cannot delete that PC's projects
-  const canDelete = !!info && (info.host || !info.desktop);
+  const deletes = !!info && info.host;
 
   async function rename() {
     if (!editing) return;
@@ -55,10 +56,12 @@ export function ProjectList() {
   }
 
   async function remove(p: ProjectInfo) {
-    const res = await fetch('/api/p/' + p.id, { method: 'DELETE', headers: { 'X-Editor-Token': token(p.id) } });
-    if (!res.ok && res.status !== 404) {
-      ctx.toast('Not deleted', true);
-      return;
+    if (deletes) {
+      const res = await fetch('/api/p/' + p.id, { method: 'DELETE', headers: { 'X-Editor-Token': token(p.id) } });
+      if (!res.ok && res.status !== 404) {
+        ctx.toast('Not deleted', true);
+        return;
+      }
     }
     forgetProject(p.id);
     if (p.id === project.id) location.href = '/';
@@ -92,12 +95,18 @@ export function ProjectList() {
               )}
               <span className="when">{when(p.lastUsed)}</span>
               <button className="icon-btn" title="Rename" onClick={() => setEditing({ id: p.id, name: name || '' })} data-testid="rename-project"><Pencil size={16} /></button>
-              {canDelete && (
+              {info && (deletes ? (
                 <button className="icon-btn" title="Delete" data-testid="delete-project"
                   onClick={() => ctx.confirm(<>Delete the project {name}?<br />Its layouts, score sets and uploaded files are deleted, and its OBS link stops working.</>, () => remove(p))}>
                   <Trash size={17} />
                 </button>
-              )}
+              ) : (
+                <button className="icon-btn" title="Remove from this list" data-testid="delete-project"
+                  onClick={() => ctx.confirm(<>Remove {name} from this list?<br />The project itself stays and its links keep working. To open it again you need its editor link (and its password, if it has one).</>,
+                    () => remove(p), 'REMOVE')}>
+                  <Trash size={17} />
+                </button>
+              ))}
             </div>
           );
         })}

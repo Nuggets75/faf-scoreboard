@@ -1,16 +1,32 @@
 import { useRef } from 'react';
-import { addAsset, deleteElement, moveElement, setParam, syncDown, syncUp, unsync } from '../model/actions';
-import { CSCORE_OFFSET, elementLabel, fieldLabel, list, param, PLAIN, resolveColor, syncableParams, VARIANT_SHAPES } from '../model/model';
-import type { ColorRef, Element, FieldDef, FontStyle, ParamKey, Params } from '../model/types';
+import { addAsset, deleteElement, moveElement, setHidden, setParam, syncDown, syncUp, unsync } from '../model/actions';
+import {
+  CSCORE_OFFSET, elementLabel, elementTitle, fieldLabel, list, param, PLAIN, resolveColor, syncableParams, teamLabel, TYPE_LABEL, VARIANT_SHAPES,
+} from '../model/model';
+import type { ColorRef, Element, FieldDef, FontStyle, ParamKey, Params, State } from '../model/types';
 import { fontChoices } from '../render/fonts';
 import { ColorControl } from './ColorPicker';
 import { NumberInput, PARAM_NAMES, Select, SyncButton, useEditor, Window } from './common';
-import { AlignIcon, Caret, Trash, UploadArrow } from './icons';
+import type { ColorLink } from './common';
+import { AlignIcon, Caret, Eye, Trash, UploadArrow } from './icons';
 
 const SHAPE_NAMES: Record<string, string> = {
   ring: 'ring', '#FFFFFF': 'white', '#D92B2B': 'red', '#F6D229': 'yellow', '#40BF40': 'green', '#436EEE': 'blue',
   '#9161FF': 'purple', '#FF873E': 'orange', '#FF88FF': 'pink', '#66FFCC': 'aqua', '#616D7E': 'grey', '#B76518': 'brown',
 };
+
+// The colour fields an element's colour can follow. A team's element reads
+// its own team's; a free image has no team, so it picks a team's field.
+export function colorLinks(s: State, e: Element): ColorLink[] {
+  const colors = list(s.fields).filter((x) => x.type === 'color');
+  if (e.teamId) return colors.map((x) => ({ key: x.id, label: fieldLabel(x), ref: { field: x.id } }));
+  if (e.kind !== 'image') return [];
+  const out: ColorLink[] = [];
+  for (const t of list(s.teams)) {
+    for (const x of colors) out.push({ key: t.id + ':' + x.id, label: teamLabel(t) + ' - ' + fieldLabel(x), ref: { field: x.id, team: t.id } });
+  }
+  return out;
+}
 
 // The settings of one placed element. Several can be open at once; clicking
 // one makes its element the selected one.
@@ -23,8 +39,9 @@ export function DetailsPanel(props: {
   const e = layout ? layout.elements[props.elementId] : undefined;
   const fileRef = useRef<HTMLInputElement>(null);
   const variantSlot = useRef(0);
-  if (!e) return null;
+  if (!e || !layout) return null;
   const el: Element = e;
+  const l = layout;
   const f: FieldDef | null = el.fieldId ? s.fields.byId[el.fieldId] || null : null;
   const kind = el.kind === 'image' ? 'image-free' : f ? f.type : 'image-free';
   const syncable = syncableParams(kind);
@@ -53,10 +70,7 @@ export function DetailsPanel(props: {
     );
   }
 
-  // colour fields this element may follow: only team elements have a team to read them from
-  const colorLinks = el.teamId
-    ? list(s.fields).filter((x) => x.type === 'color').map((x) => ({ id: x.id, label: fieldLabel(x) }))
-    : [];
+  const links = colorLinks(s, el);
 
   function askDelete() {
     ctx.confirm(
@@ -72,7 +86,7 @@ export function DetailsPanel(props: {
   async function uploadVariant(file: File) {
     try {
       const asset = await project.upload(file, 'image');
-      const cur = (param(s, el, 'variants') || []).slice();
+      const cur = (param(s, l, el, 'variants') || []).slice();
       while (cur.length < (f && f.variants ? f.variants : 1)) cur.push(null);
       cur[variantSlot.current] = asset.id;
       // read the state again: the upload took a moment
@@ -94,10 +108,10 @@ export function DetailsPanel(props: {
   ), 'row-position'));
 
   if (f && (f.type === 'atext' || f.type === 'text' || f.type === 'score' || f.type === 'time')) {
-    const align = param(s, el, 'align') || 'left';
-    const font = param(s, el, 'font') || 'Arial';
-    const style: FontStyle = param(s, el, 'style') || PLAIN;
-    const color = param(s, el, 'color') || { hex: '#FFFFFF' };
+    const align = param(s, l, el, 'align') || 'left';
+    const font = param(s, l, el, 'font') || 'Arial';
+    const style: FontStyle = param(s, l, el, 'style') || PLAIN;
+    const color = param(s, l, el, 'color') || { hex: '#FFFFFF' };
     const fonts = fontChoices(s);
     if (fonts.indexOf(font) < 0) fonts.unshift(font);
     rows.push(row('Alignment', 'align', (
@@ -113,7 +127,7 @@ export function DetailsPanel(props: {
       <Select value={font} options={fonts.map((x) => ({ value: x, label: x }))} onChange={(v) => set('font', v)} className="font-select" testId="font" />
     )));
     rows.push(row('Font size', 'size', (
-      <><NumberInput value={param(s, el, 'size') || 40} min={1} max={1000} testId="font-size" onCommit={(v) => set('size', v)} />px</>
+      <><NumberInput value={param(s, l, el, 'size') || 40} min={1} max={1000} testId="font-size" onCommit={(v) => set('size', v)} />px</>
     )));
     rows.push(row('Font style', 'style', (
       <span className="seg style-seg" data-testid="font-style">
@@ -124,13 +138,14 @@ export function DetailsPanel(props: {
       </span>
     )));
     rows.push(row('Text color', 'color', (
-      <ColorControl value={color} links={colorLinks} testId="text-color" pickerKey={el.id + ':color'}
+      <ColorControl value={color} links={links} testId="text-color" pickerKey={el.id + ':color'}
         shown={resolveColor(s, color, el.teamId, '#FFFFFF')}
         onChange={(v) => set('color', v || { hex: '#FFFFFF' })} />
     )));
   } else if (f && f.type === 'cscore') {
-    const off = param(s, el, 'offset') || CSCORE_OFFSET;
-    const variants = param(s, el, 'variants') || [];
+    const off = param(s, l, el, 'offset') || CSCORE_OFFSET;
+    const variants = param(s, l, el, 'variants') || [];
+    const tint = param(s, l, el, 'tint') || null;
     const n = f.variants || 1;
     // the element count is fixed and the same everywhere: shown as synced, not clickable
     rows.push(
@@ -145,6 +160,10 @@ export function DetailsPanel(props: {
         x:<NumberInput value={off.x} min={-2000} max={2000} testId="offset-x" onCommit={(v) => set('offset', { x: v, y: off.y })} />
         y:<NumberInput value={off.y} min={-2000} max={2000} testId="offset-y" onCommit={(v) => set('offset', { x: off.x, y: v })} />
       </>
+    )));
+    rows.push(row('Tint', 'tint', (
+      <ColorControl value={tint} links={links} allowNone testId="tint" pickerKey={el.id + ':tint'}
+        shown={resolveColor(s, tint, el.teamId, null)} onChange={(v: ColorRef | null) => set('tint', v)} />
     )));
     rows.push(
       <div className="row" key="variants-head">
@@ -176,8 +195,8 @@ export function DetailsPanel(props: {
       );
     }
   } else if (f && f.type === 'image') {
-    const box = param(s, el, 'box') || { w: 50, h: 50 };
-    const tint = param(s, el, 'tint') || null;
+    const box = param(s, l, el, 'box') || { w: 50, h: 50 };
+    const tint = param(s, l, el, 'tint') || null;
     rows.push(row('Box size', 'box', (
       <>
         x:<NumberInput value={box.w} min={1} max={8000} testId="box-w" onCommit={(v) => set('box', { w: v, h: box.h })} />
@@ -185,15 +204,15 @@ export function DetailsPanel(props: {
       </>
     )));
     rows.push(row('Tint', 'tint', (
-      <ColorControl value={tint} links={colorLinks} allowNone testId="tint" pickerKey={el.id + ':tint'}
+      <ColorControl value={tint} links={links} allowNone testId="tint" pickerKey={el.id + ':tint'}
         shown={resolveColor(s, tint, el.teamId, null)} onChange={(v: ColorRef | null) => set('tint', v)} />
     )));
   } else {
     // an uploaded image: sized with its ratio kept
-    const box = param(s, el, 'box') || { w: 100, h: 100 };
+    const box = param(s, l, el, 'box') || { w: 100, h: 100 };
     const a = el.assetId ? s.assets[el.assetId] : null;
     const ratio = a && a.w && a.h ? a.w / a.h : box.w / Math.max(1, box.h);
-    const tint = param(s, el, 'tint') || null;
+    const tint = param(s, l, el, 'tint') || null;
     rows.push(row('Size', null, (
       <>
         x:<NumberInput value={box.w} min={1} max={8000} testId="box-w" onCommit={(v) => set('box', { w: v, h: Math.max(1, Math.round(v / ratio)) })} />
@@ -201,16 +220,24 @@ export function DetailsPanel(props: {
       </>
     )));
     rows.push(row('Tint', null, (
-      <ColorControl value={tint} allowNone testId="tint" pickerKey={el.id + ':tint'} shown={resolveColor(s, tint, undefined, null)} onChange={(v: ColorRef | null) => set('tint', v)} />
+      <ColorControl value={tint} links={links} allowNone testId="tint" pickerKey={el.id + ':tint'} shown={resolveColor(s, tint, undefined, null)} onChange={(v: ColorRef | null) => set('tint', v)} />
     )));
     if (a) rows.push(<div className="note file-note" key="file" title={a.name}>{a.name}</div>);
   }
 
   return (
-    <Window title={<>Details: {elementLabel(s, el)}</>} x={props.x} y={props.y} onMove={props.onMove} onClose={props.onClose}
-      width={f && f.type === 'cscore' ? 360 : 330} className={'details' + (f && f.type === 'cscore' ? ' cscore' : '') + (ctx.selected === el.id ? ' active' : '')} testId={'details-' + el.id}
-      raise={props.raise} onActivate={() => ctx.select(el.id)}
-      head={<button className="icon-btn" title="Delete this element" onClick={askDelete} data-testid="delete-element"><Trash size={18} /></button>}>
+    <Window title={<>
+      <span className="tname" title={'Details: ' + elementTitle(s, el)}>Details: {elementLabel(s, el)}</span>
+      {f && <span className="ttype">({TYPE_LABEL[f.type].toLowerCase()})</span>}
+    </>} x={props.x} y={props.y} onMove={props.onMove} onClose={props.onClose}
+      width={f && f.type === 'cscore' ? 360 : 330} maxWidth={720}
+      className={'details' + (f && f.type === 'cscore' ? ' cscore' : '') + (ctx.selection.indexOf(el.id) >= 0 ? ' active' : '') + (el.hidden ? ' hidden-el' : '')}
+      testId={'details-' + el.id} raise={props.raise} onActivate={() => ctx.select(el.id)}
+      head={<>
+        <button className="icon-btn" title={el.hidden ? 'Hidden: click to show it again' : 'Hide it (in the editor and, once pushed, on the stream)'}
+          onClick={() => apply(setHidden(layoutId, [el.id], !el.hidden))} data-testid="hide-element"><Eye off={el.hidden} /></button>
+        <button className="icon-btn" title="Delete this element" onClick={askDelete} data-testid="delete-element"><Trash size={18} /></button>
+      </>}>
       <div>{rows.map((r, i) => <div key={i}>{r}</div>)}</div>
       <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml" style={{ display: 'none' }}
         onChange={(ev) => {

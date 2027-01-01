@@ -1,9 +1,9 @@
 // Draws a layout onto a canvas: the editor's viewport, the OBS browser source
 // and the PNG export all use this, so they always look the same.
 import {
-  CSCORE_DOT, CSCORE_OFFSET, cscoreValue, elementText, imageAsset, layoutElements, param, resolveColor, VARIANT_SHAPES, WHITE,
+  CSCORE_DOT, CSCORE_OFFSET, cscoreValue, elementText, imageAsset, layoutElements, multiplyHex, param, resolveColor, VARIANT_SHAPES, WHITE,
 } from '../model/model';
-import type { Element, FieldDef, State } from '../model/types';
+import type { Element, FieldDef, Layout, State } from '../model/types';
 import { requestFont } from './fonts';
 
 export interface Env {
@@ -23,23 +23,62 @@ export interface Box {
 const images = new Map<string, HTMLImageElement>();
 const tinted = new Map<string, HTMLCanvasElement>();
 
-function image(url: string, env: Env): HTMLImageElement | null {
+function loadImage(url: string, env: Env | null): HTMLImageElement {
   let img = images.get(url);
   if (!img) {
     img = new Image();
     img.decoding = 'async';
-    img.onload = () => env.changed();
-    img.onerror = () => env.changed();
+    img.onload = () => env && env.changed();
+    img.onerror = () => env && env.changed();
     img.src = url;
     images.set(url, img);
   }
-  return img.complete && img.naturalWidth > 0 ? img : null;
+  return img;
 }
 
-function assetImage(s: State, assetId: string | null | undefined, env: Env): HTMLImageElement | null {
-  if (!assetId || !s.assets[assetId]) return null;
+function ready(img: HTMLImageElement): boolean {
+  return img.complete && img.naturalWidth > 0;
+}
+
+// An uploaded image: 'none' when there is no such upload, 'loading' while it
+// is on its way (nothing is drawn then: no placeholder flashing on the stream).
+function assetImage(s: State, assetId: string | null | undefined, env: Env): HTMLImageElement | 'none' | 'loading' {
+  if (!assetId || !s.assets[assetId]) return 'none';
   const url = env.assetUrl(assetId);
-  return url ? image(url, env) : null;
+  if (!url) return 'loading';
+  const img = loadImage(url, env);
+  if (ready(img)) return img;
+  // a broken file counts as none: the placeholder shows something is wrong
+  return img.complete ? 'none' : 'loading';
+}
+
+// Every image and font of a project loaded, so what shows next is drawn
+// whole at once. Gives up waiting after `ms`.
+export function preload(s: State, env: Env, ms: number): Promise<void> {
+  const waits: Promise<unknown>[] = [];
+  for (const id of Object.keys(s.assets || {})) {
+    const a = s.assets[id];
+    const url = env.assetUrl(id);
+    if (!a || a.kind !== 'image' || !url) continue;
+    const img = loadImage(url, env);
+    if (img.complete) continue;
+    waits.push(new Promise((resolve) => {
+      img.addEventListener('load', resolve, { once: true });
+      img.addEventListener('error', resolve, { once: true });
+    }));
+  }
+  if (typeof document !== 'undefined' && document.fonts) {
+    for (const l of Object.values((s.layouts && s.layouts.byId) || {})) {
+      for (const e of layoutElements(l)) {
+        const f = e.fieldId ? s.fields.byId[e.fieldId] : null;
+        if (f && (f.type === 'atext' || f.type === 'text' || f.type === 'score' || f.type === 'time')) {
+          waits.push(document.fonts.load(fontString(s, l, e), elementText(s, e) || 'A').catch(() => undefined));
+        }
+      }
+    }
+  }
+  if (!waits.length) return Promise.resolve();
+  return Promise.race([Promise.all(waits).then(() => undefined), new Promise<void>((resolve) => setTimeout(resolve, ms))]);
 }
 
 // The image multiplied by a colour, its transparency kept.
@@ -63,10 +102,10 @@ function tint(img: HTMLImageElement, color: string): HTMLCanvasElement {
 
 // ------------------------------------------------------------ text
 
-export function fontString(s: State, e: Element): string {
-  const style = param(s, e, 'style') || { b: false, i: false, u: false, s: false };
-  const size = param(s, e, 'size') || 40;
-  const family = param(s, e, 'font') || 'Arial';
+export function fontString(s: State, l: Layout | undefined, e: Element): string {
+  const style = param(s, l, e, 'style') || { b: false, i: false, u: false, s: false };
+  const size = param(s, l, e, 'size') || 40;
+  const family = param(s, l, e, 'font') || 'Arial';
   return (style.i ? 'italic ' : '') + (style.b ? 'bold ' : '') + size + 'px "' + family + '", sans-serif';
 }
 
@@ -80,28 +119,28 @@ interface TextLayout {
   descent: number;
 }
 
-function layoutText(g: CanvasRenderingContext2D, s: State, e: Element): TextLayout {
-  const font = fontString(s, e);
+function layoutText(g: CanvasRenderingContext2D, s: State, l: Layout | undefined, e: Element): TextLayout {
+  const font = fontString(s, l, e);
   requestFont(font);
   g.font = font;
   const text = elementText(s, e);
   const m = g.measureText(text || ' ');
-  const size = param(s, e, 'size') || 40;
+  const size = param(s, l, e, 'size') || 40;
   const probe = g.measureText('Hg');
   const ascent = probe.fontBoundingBoxAscent || size * 0.9;
   const descent = probe.fontBoundingBoxDescent || size * 0.25;
   const width = text ? m.width : 0;
-  const align = param(s, e, 'align') || 'left';
+  const align = param(s, l, e, 'align') || 'left';
   const left = align === 'center' ? e.x - width / 2 : align === 'right' ? e.x - width : e.x;
   return { text, font, left, top: e.y, width, ascent, descent };
 }
 
-function drawText(g: CanvasRenderingContext2D, s: State, e: Element): void {
-  const t = layoutText(g, s, e);
+function drawText(g: CanvasRenderingContext2D, s: State, l: Layout | undefined, e: Element): void {
+  const t = layoutText(g, s, l, e);
   if (!t.text) return;
-  const style = param(s, e, 'style') || { b: false, i: false, u: false, s: false };
-  const size = param(s, e, 'size') || 40;
-  const color = resolveColor(s, param(s, e, 'color'), e.teamId, WHITE) || WHITE;
+  const style = param(s, l, e, 'style') || { b: false, i: false, u: false, s: false };
+  const size = param(s, l, e, 'size') || 40;
+  const color = resolveColor(s, param(s, l, e, 'color'), e.teamId, WHITE) || WHITE;
   const baseline = t.top + t.ascent;
   g.font = t.font;
   g.fillStyle = color;
@@ -119,29 +158,45 @@ function fieldOf(s: State, e: Element): FieldDef | null {
   return e.fieldId ? s.fields.byId[e.fieldId] || null : null;
 }
 
-function cscoreParts(s: State, e: Element, f: FieldDef, env: Env): { box: Box; img: HTMLImageElement | null; variant: number }[] {
-  const off = param(s, e, 'offset') || CSCORE_OFFSET;
-  const variants = param(s, e, 'variants') || [];
+interface Part { box: Box; img: HTMLImageElement | 'none' | 'loading'; variant: number }
+
+function cscoreParts(s: State, l: Layout | undefined, e: Element, f: FieldDef, env: Env): Part[] {
+  const off = param(s, l, e, 'offset') || CSCORE_OFFSET;
+  const variants = param(s, l, e, 'variants') || [];
   const values = cscoreValue(s, e, f);
-  const parts = [];
+  const parts: Part[] = [];
   for (let i = 0; i < values.length; i++) {
     const img = assetImage(s, variants[values[i]] || null, env);
-    const w = img ? img.naturalWidth : CSCORE_DOT;
-    const h = img ? img.naturalHeight : CSCORE_DOT;
+    const w = typeof img === 'object' ? img.naturalWidth : CSCORE_DOT;
+    const h = typeof img === 'object' ? img.naturalHeight : CSCORE_DOT;
     parts.push({ box: { x: e.x + i * off.x, y: e.y + i * off.y, w, h }, img, variant: values[i] });
   }
   return parts;
 }
 
+// Which sub element ("round") of a CScore element is at a scoreboard point,
+// or -1.
+export function cscorePartAt(s: State, l: Layout | undefined, e: Element, env: Env, x: number, y: number): number {
+  const f = fieldOf(s, e);
+  if (!f || f.type !== 'cscore') return -1;
+  const parts = cscoreParts(s, l, e, f, env);
+  // the topmost (last drawn) first
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const b = parts[i].box;
+    if (x >= b.x - 2 && x <= b.x + b.w + 2 && y >= b.y - 2 && y <= b.y + b.h + 2) return i;
+  }
+  return -1;
+}
+
 // Where an element is on the scoreboard (for selection, snapping, highlights).
-export function elementBox(g: CanvasRenderingContext2D, s: State, e: Element, env: Env): Box {
+export function elementBox(g: CanvasRenderingContext2D, s: State, l: Layout | undefined, e: Element, env: Env): Box {
   const f = fieldOf(s, e);
   if (e.kind === 'image' || (f && f.type === 'image')) {
-    const box = param(s, e, 'box') || { w: 50, h: 50 };
+    const box = param(s, l, e, 'box') || { w: 50, h: 50 };
     return { x: e.x, y: e.y, w: box.w, h: box.h };
   }
   if (f && f.type === 'cscore') {
-    const parts = cscoreParts(s, e, f, env);
+    const parts = cscoreParts(s, l, e, f, env);
     if (!parts.length) return { x: e.x, y: e.y, w: CSCORE_DOT, h: CSCORE_DOT };
     let x0 = Infinity;
     let y0 = Infinity;
@@ -155,18 +210,19 @@ export function elementBox(g: CanvasRenderingContext2D, s: State, e: Element, en
     }
     return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
   }
-  const t = layoutText(g, s, e);
+  const t = layoutText(g, s, l, e);
   return { x: t.left, y: t.top, w: Math.max(t.width, 4), h: t.ascent + t.descent };
 }
 
 // ------------------------------------------------------------ drawing
 
-function drawImageBox(g: CanvasRenderingContext2D, s: State, e: Element, env: Env): void {
-  const box = param(s, e, 'box') || { w: 50, h: 50 };
-  const color = resolveColor(s, param(s, e, 'tint'), e.teamId, null);
+function drawImageBox(g: CanvasRenderingContext2D, s: State, l: Layout | undefined, e: Element, env: Env): void {
+  const box = param(s, l, e, 'box') || { w: 50, h: 50 };
+  const color = resolveColor(s, param(s, l, e, 'tint'), e.teamId, null);
   const img = assetImage(s, imageAsset(s, e), env);
-  if (!img) {
-    // nothing to show yet: a white box (tinted like an image would be)
+  if (img === 'loading') return;
+  if (img === 'none') {
+    // no image uploaded: a white box (tinted like an image would be)
     g.fillStyle = color || WHITE;
     g.fillRect(e.x, e.y, box.w, box.h);
     return;
@@ -179,36 +235,59 @@ function drawImageBox(g: CanvasRenderingContext2D, s: State, e: Element, env: En
   g.drawImage(src, e.x + (box.w - w) / 2, e.y + (box.h - h) / 2, w, h);
 }
 
-function drawCScore(g: CanvasRenderingContext2D, s: State, e: Element, f: FieldDef, env: Env): void {
-  for (const part of cscoreParts(s, e, f, env)) {
-    if (part.img) {
-      g.drawImage(part.img, part.box.x, part.box.y);
-    } else {
-      // no image for this variant: the default shape
-      const shape = VARIANT_SHAPES[part.variant] || WHITE;
-      const r = CSCORE_DOT / 2;
-      g.beginPath();
-      if (shape === 'ring') {
-        g.strokeStyle = WHITE;
-        g.lineWidth = 3;
-        g.arc(part.box.x + r, part.box.y + r, r - 1.5, 0, Math.PI * 2);
-        g.stroke();
-      } else {
-        g.fillStyle = shape;
-        g.arc(part.box.x + r, part.box.y + r, r, 0, Math.PI * 2);
-        g.fill();
-      }
-    }
+// A variant without an image: its default shape (a ring, or a dot of the
+// variant's colour), multiplied by the tint like an image would be.
+export function drawShape(g: CanvasRenderingContext2D, variant: number, x: number, y: number, size: number, tintColor: string | null): void {
+  const shape = VARIANT_SHAPES[variant] || WHITE;
+  const r = size / 2;
+  g.beginPath();
+  if (shape === 'ring') {
+    g.strokeStyle = tintColor || WHITE;
+    g.lineWidth = size / 8;
+    g.arc(x + r, y + r, r - size / 16, 0, Math.PI * 2);
+    g.stroke();
+  } else {
+    g.fillStyle = tintColor ? multiplyHex(shape, tintColor) : shape;
+    g.arc(x + r, y + r, r, 0, Math.PI * 2);
+    g.fill();
   }
 }
 
-export function drawElement(g: CanvasRenderingContext2D, s: State, e: Element, env: Env): void {
+// A CScore variant's picture in a square canvas (the score sets' lists):
+// its image fitted in, or its default shape.
+export function drawVariant(c: HTMLCanvasElement, s: State, assetId: string | null, variant: number, tintColor: string | null, env: Env, dpr: number): void {
+  const g = c.getContext('2d');
+  if (!g) return;
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.clearRect(0, 0, c.width, c.height);
+  const img = assetImage(s, assetId, env);
+  if (img === 'loading') return;
+  if (img === 'none') {
+    drawShape(g, variant, dpr, dpr, c.width - 2 * dpr, tintColor);
+    return;
+  }
+  const k = Math.min(c.width / img.naturalWidth, c.height / img.naturalHeight);
+  const w = img.naturalWidth * k;
+  const h = img.naturalHeight * k;
+  g.drawImage(tintColor ? tint(img, tintColor) : img, (c.width - w) / 2, (c.height - h) / 2, w, h);
+}
+
+function drawCScore(g: CanvasRenderingContext2D, s: State, l: Layout | undefined, e: Element, f: FieldDef, env: Env): void {
+  const color = resolveColor(s, param(s, l, e, 'tint'), e.teamId, null);
+  for (const part of cscoreParts(s, l, e, f, env)) {
+    if (part.img === 'loading') continue;
+    if (part.img === 'none') drawShape(g, part.variant, part.box.x, part.box.y, CSCORE_DOT, color);
+    else g.drawImage(color ? tint(part.img, color) : part.img, part.box.x, part.box.y);
+  }
+}
+
+export function drawElement(g: CanvasRenderingContext2D, s: State, l: Layout | undefined, e: Element, env: Env): void {
   const f = fieldOf(s, e);
-  if (e.kind === 'image') return drawImageBox(g, s, e, env);
+  if (e.kind === 'image') return drawImageBox(g, s, l, e, env);
   if (!f || f.type === 'color') return;
-  if (f.type === 'image') return drawImageBox(g, s, e, env);
-  if (f.type === 'cscore') return drawCScore(g, s, e, f, env);
-  drawText(g, s, e);
+  if (f.type === 'image') return drawImageBox(g, s, l, e, env);
+  if (f.type === 'cscore') return drawCScore(g, s, l, e, f, env);
+  drawText(g, s, l, e);
 }
 
 // The whole layout, bottom layer first. `scale` maps scoreboard pixels to canvas pixels.
@@ -232,9 +311,10 @@ export function drawLayout(canvas: HTMLCanvasElement, s: State, layoutId: string
   }
   const els = layoutElements(l);
   for (let i = els.length - 1; i >= 0; i--) {
+    if (els[i].hidden) continue;
     g.save();
     try {
-      drawElement(g, s, els[i], env);
+      drawElement(g, s, l, els[i], env);
     } catch (err) {
       // one broken element must not blank the scoreboard
     }

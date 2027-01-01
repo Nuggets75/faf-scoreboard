@@ -2,6 +2,7 @@
 // between editors (Server-Sent Events down, POSTed operations up), pushing to
 // OBS, uploads and tournament imports. Plain Node, no dependencies.
 import http from 'node:http';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,6 +27,8 @@ const HEARTBEAT = 15000;   // a ping event, so editors notice a stalled connecti
 // public IP (found at start) when the app runs on a PC
 const PUBLIC_URL = (process.env.PUBLIC_URL || '').replace(/\/+$/, '');
 let publicUrl = PUBLIC_URL;
+// the server's owner: sees and deletes every project on /admin
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
 
 // ------------------------------------------------------------ helpers
 
@@ -123,6 +126,22 @@ function isHost(req) {
   return DESKTOP && fromThisPC(req);
 }
 
+// ------------------------------------------------------------ the owner
+
+function adminToken() {
+  return crypto.createHmac('sha256', store.SECRET).update('admin:' + ADMIN_PASSWORD).digest('hex').slice(0, 40);
+}
+
+function sameText(a, b) {
+  const x = Buffer.from(String(a || ''));
+  const y = Buffer.from(String(b || ''));
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+}
+
+function isAdmin(req) {
+  return !!ADMIN_PASSWORD && sameText(req.headers['x-admin-token'], adminToken());
+}
+
 function pubView(p) {
   return p.published ? { rev: p.published.rev, at: p.published.at, layoutId: p.published.layoutId, state: p.published.state } : null;
 }
@@ -176,7 +195,7 @@ function serveFile(res, rel, immutable) {
 
 function serveStatic(req, res, url) {
   const p = url.pathname;
-  if (p === '/' || /^\/p\/[A-Za-z0-9]+\/?$/.test(p)) return serveFile(res, 'index.html');
+  if (p === '/' || p === '/admin' || /^\/p\/[A-Za-z0-9]+\/?$/.test(p)) return serveFile(res, 'index.html');
   if (/^\/obs\/[A-Za-z0-9]+\/?$/.test(p)) return serveFile(res, 'obs.html');
   const rel = path.posix.normalize(p).replace(/^\/+/, '');
   if (!rel || rel.startsWith('..')) return fail(res, 404, 'Not found');
@@ -212,6 +231,27 @@ async function api(req, res, url) {
     return send(res, 200, { desktop: DESKTOP, host: isHost(req), publicUrl, fixed: !!PUBLIC_URL, lan: lanAddresses() });
   }
 
+  // The server's owner: every project, to delete the ones nobody needs.
+  if (parts[1] === 'admin') {
+    if (parts[2] === 'login' && method === 'POST') {
+      if (!ADMIN_PASSWORD) return fail(res, 404, 'Not set up: start the server with ADMIN_PASSWORD set');
+      const b = await readJSON(req, 4096);
+      if (!sameText(b.password, ADMIN_PASSWORD)) {
+        await new Promise((r) => setTimeout(r, 800));
+        return fail(res, 403, 'Wrong password');
+      }
+      return send(res, 200, { token: adminToken() });
+    }
+    if (!isAdmin(req)) return fail(res, ADMIN_PASSWORD ? 401 : 404, ADMIN_PASSWORD ? 'Password required' : 'Not set up');
+    if (parts[2] === 'projects' && parts.length === 3 && method === 'GET') {
+      return send(res, 200, { projects: store.details() });
+    }
+    if (parts[2] === 'projects' && parts.length === 4 && method === 'DELETE') {
+      return store.remove(parts[3]) ? send(res, 200, { ok: true }) : fail(res, 404, 'Project not found');
+    }
+    return fail(res, 404, 'Not found');
+  }
+
   if (parts[1] === 'p' && parts.length >= 3) {
     const id = parts[2];
     const sub = parts[3] || '';
@@ -222,10 +262,10 @@ async function api(req, res, url) {
       return send(res, 200, { exists: true, hasPassword: !!p.pass, host: isHost(req) });
     }
 
-    // On a PC only that PC deletes its projects; on a server whoever can edit.
+    // On a PC only that PC deletes its projects; on a server only its owner
+    // (the admin page): everyone else takes a project off their own list.
     if (!sub && method === 'DELETE') {
-      if (DESKTOP && !isHost(req)) return fail(res, 403, 'Only on the PC running FAF Scoreboard');
-      if (!DESKTOP && !editorProject(req, res, url, id)) return;
+      if (!isHost(req)) return fail(res, 403, DESKTOP ? 'Only on the PC running FAF Scoreboard' : 'Only the server\'s owner deletes projects');
       return store.remove(id) ? send(res, 200, { ok: true }) : fail(res, 404, 'Project not found');
     }
 
@@ -452,6 +492,7 @@ async function findPublicIp() {
 server.listen(PORT, async () => {
   if (!DESKTOP) {
     console.log('FAF Scoreboard on port ' + PORT + ', data in ' + store.DATA_DIR + (PUBLIC_URL ? ', links ' + PUBLIC_URL : ''));
+    console.log(ADMIN_PASSWORD ? 'Every project: /admin' : 'Set ADMIN_PASSWORD to see and delete every project on /admin.');
     return;
   }
   if (!PUBLIC_URL) {

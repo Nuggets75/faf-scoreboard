@@ -7,6 +7,7 @@ export interface FieldDef {
   id: string;
   type: FieldType;
   n: number;          // "Text 1", "Score 2" ...
+  name?: string;      // a name the user gave it ("Player Card"); the id stays
   elements?: number;  // CScore: sub objects, locked at creation
   variants?: number;  // CScore: outcomes, locked at creation
 }
@@ -16,10 +17,12 @@ export interface Team {
   n: number;          // "Team 1"
 }
 
-// A colour: a hex code, or a link to a colour field (resolved per team).
+// A colour: a hex code, or a link to a colour field: resolved for the
+// element's own team, or for one given team (a free image has none of its own).
 export interface ColorRef {
   hex?: string;
   field?: string;
+  team?: string;
 }
 
 export interface FontStyle {
@@ -57,6 +60,7 @@ export interface Element {
   y: number;
   p: Params;                              // this element's own values
   sync: Partial<Record<ParamKey, boolean>>; // synced params read the field's shared values
+  hidden?: boolean;                       // not drawn, in the editor nor on the stream
 }
 
 export interface Layout {
@@ -64,6 +68,9 @@ export interface Layout {
   name: string;
   order: string[];    // layer order, top first
   elements: Record<string, Element>;
+  // this layout's shared values per field: each layout has its own, so a
+  // font size changed here does not change another layout
+  sync?: Record<string, Params>;
 }
 
 export type ScoreValue = string | number | number[] | null;
@@ -101,7 +108,9 @@ export interface State {
   viewport: { w: number; h: number };
   fields: Coll<FieldDef>;
   teams: Coll<Team>;
-  sync: Record<string, Params>;           // fieldId -> shared values
+  // fieldId -> shared values every layout starts from (before layouts had
+  // their own, the shared values of all of them)
+  sync: Record<string, Params>;
   layouts: Coll<Layout>;
   sets: Coll<ScoreSet>;
   routing: Record<string, string>;        // teamId -> score set id

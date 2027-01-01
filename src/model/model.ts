@@ -63,8 +63,27 @@ export function ids<T>(c: Coll<T> | undefined): string[] {
 
 // ------------------------------------------------------------ names
 
+// "Text 1", or the name the user gave the field.
 export function fieldLabel(f: FieldDef): string {
+  const own = f.name ? f.name.trim() : '';
+  return own || defaultFieldLabel(f);
+}
+
+export function defaultFieldLabel(f: FieldDef): string {
   return TYPE_LABEL[f.type] + ' ' + f.n;
+}
+
+// The field's type in words, for hover texts: "Image field",
+// "CScore field: 3 elements, 4 variants".
+export function fieldTypeText(f: FieldDef): string {
+  let t = TYPE_LABEL[f.type] + ' field';
+  if (f.type === 'cscore') t += ': ' + plural(f.elements || 1, 'element', 'elements') + ', ' + plural(f.variants || 2, 'variant', 'variants');
+  return t;
+}
+
+// What a hover over a field's name shows: "Player Card (Image field)".
+export function fieldTip(f: FieldDef): string {
+  return fieldLabel(f) + ' (' + fieldTypeText(f) + ')';
 }
 
 export function teamLabel(t: Team): string {
@@ -80,6 +99,13 @@ export function elementLabel(s: State, e: Element): string {
   if (f.type === 'atext') return name;
   const t = e.teamId ? s.teams.byId[e.teamId] : undefined;
   return (t ? teamLabel(t) : 'Team ?') + ' - ' + name;
+}
+
+// A details panel's title: the element's name and its field's type,
+// "Team 1 - Player Card.1 (image)".
+export function elementTitle(s: State, e: Element): string {
+  const f = e.kind === 'field' && e.fieldId ? s.fields.byId[e.fieldId] : undefined;
+  return elementLabel(s, e) + (f ? ' (' + TYPE_LABEL[f.type].toLowerCase() + ')' : '');
 }
 
 // The lowest number not in use: a deleted "Team 1" comes back as "Team 1".
@@ -103,7 +129,7 @@ export function uniqueName(base: string, taken: string[]): string {
 // ------------------------------------------------------------ params
 
 export function syncableParams(type: FieldType | 'image-free'): ParamKey[] {
-  if (type === 'cscore') return ['offset', 'variants'];
+  if (type === 'cscore') return ['offset', 'variants', 'tint'];
   if (type === 'image') return ['box', 'tint'];
   if (type === 'image-free' || type === 'color') return [];
   return ['align', 'font', 'size', 'style', 'color'];
@@ -114,17 +140,27 @@ export function defaultParams(f: FieldDef | null): Params {
   if (f.type === 'cscore') {
     const variants: (string | null)[] = [];
     for (let i = 0; i < (f.variants || 1); i++) variants.push(null);
-    return { offset: { ...CSCORE_OFFSET }, variants };
+    return { offset: { ...CSCORE_OFFSET }, variants, tint: null };
   }
   if (f.type === 'image') return { box: { w: IMAGE_BOX, h: IMAGE_BOX }, tint: null };
   return { align: 'left', font: DEFAULT_FONT, size: DEFAULT_SIZE, style: { ...PLAIN }, color: { hex: WHITE } };
 }
 
-// The value an element uses for a param: the field's shared value when synced.
-export function param<K extends ParamKey>(s: State, e: Element, key: K): Params[K] {
+// A field's shared value in a layout: the layout's own, else the one every
+// layout starts from.
+export function sharedParam<K extends ParamKey>(s: State, l: Layout | undefined, fieldId: string, key: K): Params[K] | undefined {
+  const own = l && l.sync ? l.sync[fieldId] : undefined;
+  if (own && own[key] !== undefined) return own[key];
+  const base = s.sync ? s.sync[fieldId] : undefined;
+  return base ? base[key] : undefined;
+}
+
+// The value an element of layout `l` uses for a param: the field's shared
+// value in that layout when synced.
+export function param<K extends ParamKey>(s: State, l: Layout | undefined, e: Element, key: K): Params[K] {
   if (e.kind === 'field' && e.fieldId && e.sync[key]) {
-    const shared = s.sync[e.fieldId];
-    if (shared && shared[key] !== undefined) return shared[key];
+    const shared = sharedParam(s, l, e.fieldId, key);
+    if (shared !== undefined) return shared;
   }
   if (e.p[key] !== undefined) return e.p[key];
   const f = e.fieldId ? s.fields.byId[e.fieldId] : null;
@@ -167,10 +203,11 @@ export function colorValue(v: ScoreValue | undefined): string {
   return typeof v === 'string' && /^#[0-9A-F]{6}$/i.test(v) ? v.toUpperCase() : WHITE;
 }
 
-// A colour reference resolved for a team: hex, or the team's colour field value.
+// A colour reference resolved for a team: hex, or the colour field's value
+// for the team it names, else for the element's own team.
 export function resolveColor(s: State, ref: ColorRef | null | undefined, teamId: string | undefined, fallback: string | null): string | null {
   if (!ref) return fallback;
-  if (ref.field) return colorValue(teamValue(s, teamId, ref.field));
+  if (ref.field) return colorValue(teamValue(s, ref.team || teamId, ref.field));
   if (ref.hex && /^#[0-9A-F]{6}$/i.test(ref.hex)) return ref.hex.toUpperCase();
   return fallback;
 }
@@ -191,6 +228,24 @@ export function imageAsset(s: State, e: Element): string | null {
   if (!e.fieldId) return null;
   const v = teamValue(s, e.teamId, e.fieldId);
   return typeof v === 'string' && s.assets[v] ? v : null;
+}
+
+export function sameColorRef(a: ColorRef | null | undefined, b: ColorRef | null | undefined): boolean {
+  if (!a || !b) return !a && !b;
+  if (a.field || b.field) return a.field === b.field && (a.team || '') === (b.team || '');
+  return (a.hex || '').toUpperCase() === (b.hex || '').toUpperCase();
+}
+
+// Two colours multiplied, as a tint does to an image: white takes the tint.
+export function multiplyHex(a: string, b: string): string {
+  const x = parseInt(a.slice(1), 16);
+  const y = parseInt(b.slice(1), 16);
+  let out = '#';
+  for (const shift of [16, 8, 0]) {
+    const v = Math.round((((x >> shift) & 255) * ((y >> shift) & 255)) / 255);
+    out += (v < 16 ? '0' : '') + v.toString(16).toUpperCase();
+  }
+  return out;
 }
 
 // ------------------------------------------------------------ hex codes

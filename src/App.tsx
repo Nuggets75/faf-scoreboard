@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { createProject, linkInfo, listProjects, login, openProject, Project, recentProjects } from './sync/project';
+import { AdminPage } from './ui/Admin';
 import { Editor } from './ui/Editor';
 
 type Page =
@@ -28,6 +29,7 @@ export function App() {
   }
 
   useEffect(() => {
+    if (location.pathname === '/admin') return;
     const m = location.pathname.match(/^\/p\/([A-Za-z0-9]{16,40})\/?$/);
     if (m) {
       open(m[1]);
@@ -50,6 +52,7 @@ export function App() {
     })();
   }, []);
 
+  if (location.pathname === '/admin') return <AdminPage />;
   if (page.kind === 'loading') return <div className="gate"><div className="note">Loading...</div></div>;
   if (page.kind === 'error') return <div className="gate"><div className="note">{page.msg}</div></div>;
   if (page.kind === 'visitor') {

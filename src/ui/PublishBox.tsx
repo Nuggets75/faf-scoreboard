@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { linkBase, linkInfo } from '../sync/project';
 import type { LinkInfo } from '../sync/project';
 import { useEditor } from './common';
-import { Close, Link, Lock, UploadArrow } from './icons';
+import { Close, Eye, Link, Lock, UploadArrow } from './icons';
 
 async function copyText(text: string): Promise<boolean> {
   try {
@@ -35,6 +35,9 @@ export function PublishBox() {
   const [pw, setPw] = useState('');
   const [copied, setCopied] = useState<'' | 'editor' | 'obs'>('');
   const [info, setInfo] = useState<LinkInfo | null>(null);
+  // the link stays hidden until asked for: it may show an IP address or the
+  // project's link on a stream
+  const [showUrl, setShowUrl] = useState(false);
   useEffect(() => {
     linkInfo().then(setInfo);
   }, []);
@@ -42,8 +45,6 @@ export function PublishBox() {
   const hasPassword = project.hasPassword;
   const base = linkBase(info);
   const obsUrl = project.embedId ? base + '/obs/' + project.embedId : '';
-  // the links point at the public IP this PC was found to have
-  const viaPublicIp = !!info && info.desktop && !info.fixed && !!info.publicUrl && base === info.publicUrl;
   const lanOnly = !!info && info.desktop && info.host && !info.publicUrl;
 
   async function push() {
@@ -67,7 +68,7 @@ export function PublishBox() {
     if (!v) return;
     setPw('');
     await project.setPassword(v);
-    ctx.toast('Password set: the editor link asks for it');
+    ctx.toast('Password set: opening the project asks for it');
   }
 
   return (
@@ -78,14 +79,16 @@ export function PublishBox() {
         PUSH CHANGES <UploadArrow size={24} />
       </button>
       <div className="link-row">
-        <span className="pw" title={hasPassword ? 'Type a new password to change it' : 'Optional: anyone with the editor link then also needs this'}>
+        <span className="pw" title={hasPassword
+          ? 'Anyone opening this project needs this password. Type a new one to change it.'
+          : 'Optional: a password anyone opening this project needs, from the editor link or a project list. Keep it and the editor link: without them the project can not be opened again.'}>
           <Lock />
           <input type="password" value={pw} placeholder={hasPassword ? '*******' : 'password'} data-testid="password" maxLength={200}
             onChange={(e) => setPw(e.target.value)} onBlur={commitPassword}
             onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }} />
           {hasPassword && !pw && (
             <button className="icon-btn" title="Remove the password" data-testid="remove-password"
-              onClick={() => ctx.confirm(<>Remove the password?<br />Anyone with the editor link can then edit.</>,
+              onClick={() => ctx.confirm(<>Remove the password?<br />Anyone with the editor link can then open and edit the project.</>,
                 () => project.setPassword('').then(() => ctx.toast('Password removed')), 'REMOVE')}><Close size={10} /></button>
           )}
         </span>
@@ -103,14 +106,13 @@ export function PublishBox() {
           </span>
           <Link size={52} />
         </button>
-        <input className="in url" readOnly value={obsUrl}
-          onFocus={(e) => e.target.select()} data-testid="obs-url"
-          title={'Browser source size: ' + ctx.s.viewport.w + ' x ' + ctx.s.viewport.h} />
-        {viaPublicIp && (
-          <div className="link-note" data-testid="link-note">
-            The links use your public IP. TCP port {new URL(base).port || '80'} must be forwarded on your router to this PC.
-          </div>
-        )}
+        <span className="url-line">
+          <input className="in url" readOnly value={obsUrl} type={showUrl ? 'text' : 'password'}
+            onFocus={(e) => e.target.select()} data-testid="obs-url"
+            title={'Browser source size: ' + ctx.s.viewport.w + ' x ' + ctx.s.viewport.h} />
+          <button className="icon-btn" onClick={() => setShowUrl(!showUrl)} data-testid="show-url"
+            title={showUrl ? 'Hide the link' : 'Show the link (hidden so it does not end up on a stream)'}><Eye off={!showUrl} /></button>
+        </span>
         {lanOnly && (
           <div className="link-note" data-testid="link-note">
             Your public IP could not be found: these links only work in your own network.

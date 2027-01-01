@@ -1,7 +1,7 @@
 // Every change an editor makes, as operations on the state.
 import { normalizeOrder } from '../../shared/ops.js';
 import {
-  defaultParams, fieldLabel, ids, list, nextFieldNumber, nextNumber, param, syncableParams, uid, uniqueName,
+  defaultParams, fieldLabel, ids, list, nextFieldNumber, nextNumber, param, sharedParam, syncableParams, uid, uniqueName,
 } from './model';
 import type { Asset, ColorRef, Element, FieldType, FontEntry, Layout, Op, ParamKey, Params, ScoreValue, State } from './types';
 
@@ -36,6 +36,13 @@ export function addTeam(s: State): Op[] {
   ];
 }
 
+// A name of the user's own for a field ("Player Card"); empty gives it back
+// its own ("Image 1"). Every score value and element keeps following it.
+export function renameField(fieldId: string, name: string): Op[] {
+  const clean = name.trim().slice(0, 40);
+  return clean ? [{ p: ['fields', 'byId', fieldId, 'name'], v: clean }] : [{ p: ['fields', 'byId', fieldId, 'name'] }];
+}
+
 // Removes every element matching `match` from every layout.
 function dropElements(s: State, match: (e: Element) => boolean): Op[] {
   const ops: Op[] = [];
@@ -52,6 +59,15 @@ function dropElements(s: State, match: (e: Element) => boolean): Op[] {
 // elements, routing and names follow, as they hang on the team, not its number.
 export function deleteTeam(s: State, teamId: string): Op[] {
   const ops = dropElements(s, (e) => e.teamId === teamId);
+  // colours that followed this team's colour fields (free images): none / white
+  for (const l of list(s.layouts)) {
+    for (const id of Object.keys(l.elements)) {
+      const e = l.elements[id];
+      if (e.teamId === teamId) continue;
+      if (e.p.tint && e.p.tint.team === teamId) ops.push({ p: ['layouts', 'byId', l.id, 'elements', id, 'p', 'tint'], v: null });
+      if (e.p.color && e.p.color.team === teamId) ops.push({ p: ['layouts', 'byId', l.id, 'elements', id, 'p', 'color'], v: { hex: '#FFFFFF' } });
+    }
+  }
   ops.push({ p: ['teams', 'byId', teamId] });
   const rest = list(s.teams).filter((t) => t.id !== teamId).sort((a, b) => a.n - b.n);
   rest.forEach((t, i) => {
@@ -84,6 +100,13 @@ export function deleteField(s: State, fieldId: string): Op[] {
     if (refersTo(shared.tint, fieldId)) ops.push({ p: ['sync', otherId, 'tint'], v: null });
   }
   for (const l of list(s.layouts)) {
+    const own = l.sync || {};
+    if (own[fieldId]) ops.push({ p: ['layouts', 'byId', l.id, 'sync', fieldId] });
+    for (const otherId of Object.keys(own)) {
+      if (otherId === fieldId) continue;
+      if (refersTo(own[otherId].color, fieldId)) ops.push({ p: ['layouts', 'byId', l.id, 'sync', otherId, 'color'], v: { hex: '#FFFFFF' } });
+      if (refersTo(own[otherId].tint, fieldId)) ops.push({ p: ['layouts', 'byId', l.id, 'sync', otherId, 'tint'], v: null });
+    }
     for (const id of Object.keys(l.elements)) {
       const e = l.elements[id];
       if (e.fieldId === fieldId) continue;
@@ -148,12 +171,17 @@ export function addImageElement(s: State, layoutId: string, asset: Asset): { ops
 }
 
 export function deleteElement(s: State, layoutId: string, id: string): Op[] {
+  return deleteElements(s, layoutId, [id]);
+}
+
+export function deleteElements(s: State, layoutId: string, elementIds: string[]): Op[] {
   const l = s.layouts.byId[layoutId];
-  if (!l || !l.elements[id]) return [];
-  return [
-    { p: elementPath(layoutId, id) },
-    { p: ['layouts', 'byId', layoutId, 'order'], v: normalizeOrder(l.elements, l.order).filter((x: string) => x !== id) },
-  ];
+  if (!l) return [];
+  const gone = elementIds.filter((id) => !!l.elements[id]);
+  if (!gone.length) return [];
+  const ops: Op[] = gone.map((id) => ({ p: elementPath(layoutId, id) }));
+  ops.push({ p: ['layouts', 'byId', layoutId, 'order'], v: normalizeOrder(l.elements, l.order).filter((x: string) => gone.indexOf(x) < 0) });
+  return ops;
 }
 
 export function moveElement(layoutId: string, id: string, x: number, y: number): Op[] {
@@ -163,11 +191,16 @@ export function moveElement(layoutId: string, id: string, x: number, y: number):
   ];
 }
 
-// Setting a synced param changes the shared value, so every synced instance
-// follows; an unsynced one changes only this element.
+// A field's shared value in one layout.
+function sharedPath(layoutId: string, fieldId: string, key: ParamKey): string[] {
+  return ['layouts', 'byId', layoutId, 'sync', fieldId, key];
+}
+
+// Setting a synced param changes the layout's shared value, so every synced
+// instance in this layout follows; an unsynced one changes only this element.
 export function setParam<K extends ParamKey>(_s: State, layoutId: string, e: Element, key: K, value: Params[K]): Op[] {
   if (e.kind === 'field' && e.fieldId && e.sync[key]) {
-    return [{ p: ['sync', e.fieldId, key], v: clone(value) }];
+    return [{ p: sharedPath(layoutId, e.fieldId, key), v: clone(value) }];
   }
   return [{ p: elementPath(layoutId, e.id).concat(['p', key]), v: clone(value) }];
 }
@@ -175,9 +208,9 @@ export function setParam<K extends ParamKey>(_s: State, layoutId: string, e: Ele
 // Upstream (up arrow): this element's value becomes the shared one; synced.
 export function syncUp(s: State, layoutId: string, e: Element, key: ParamKey): Op[] {
   if (!e.fieldId) return [];
-  const value = e.p[key] !== undefined ? e.p[key] : param(s, e, key);
+  const value = e.p[key] !== undefined ? e.p[key] : param(s, s.layouts.byId[layoutId], e, key);
   return [
-    { p: ['sync', e.fieldId, key], v: clone(value) },
+    { p: sharedPath(layoutId, e.fieldId, key), v: clone(value) },
     { p: elementPath(layoutId, e.id).concat(['sync', key]), v: true },
   ];
 }
@@ -185,7 +218,7 @@ export function syncUp(s: State, layoutId: string, e: Element, key: ParamKey): O
 // Downstream (down arrow): this element takes the shared value; synced.
 export function syncDown(s: State, layoutId: string, e: Element, key: ParamKey): Op[] {
   if (!e.fieldId) return [];
-  const shared = s.sync[e.fieldId] ? s.sync[e.fieldId][key] : undefined;
+  const shared = sharedParam(s, s.layouts.byId[layoutId], e.fieldId, key);
   const ops: Op[] = [{ p: elementPath(layoutId, e.id).concat(['sync', key]), v: true }];
   if (shared !== undefined) ops.push({ p: elementPath(layoutId, e.id).concat(['p', key]), v: clone(shared) });
   return ops;
@@ -194,9 +227,16 @@ export function syncDown(s: State, layoutId: string, e: Element, key: ParamKey):
 // Unlinks a param: it keeps the value it shows now, as its own.
 export function unsync(s: State, layoutId: string, e: Element, key: ParamKey): Op[] {
   return [
-    { p: elementPath(layoutId, e.id).concat(['p', key]), v: clone(param(s, e, key)) },
+    { p: elementPath(layoutId, e.id).concat(['p', key]), v: clone(param(s, s.layouts.byId[layoutId], e, key)) },
     { p: elementPath(layoutId, e.id).concat(['sync', key]), v: false },
   ];
+}
+
+// Shows or hides elements, here and (once pushed) on the stream.
+export function setHidden(layoutId: string, elementIds: string[], hidden: boolean): Op[] {
+  return elementIds.map((id) => (hidden
+    ? { p: elementPath(layoutId, id).concat(['hidden']), v: true }
+    : { p: elementPath(layoutId, id).concat(['hidden']) }));
 }
 
 export function reorderLayers(layoutId: string, order: string[]): Op[] {

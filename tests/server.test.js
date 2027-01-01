@@ -27,7 +27,7 @@ fs.writeFileSync(path.join(DATA, 'projects', OLD, 'project.json'), JSON.stringif
 let server;
 test.before(async () => {
   server = spawn(process.execPath, [path.join(ROOT, 'server/index.js')], {
-    env: { ...process.env, PORT: String(PORT), DATA_DIR: DATA },
+    env: { ...process.env, PORT: String(PORT), DATA_DIR: DATA, ADMIN_PASSWORD: 'owner-pass' },
     stdio: 'ignore',
   });
   for (let i = 0; i < 50; i++) {
@@ -219,10 +219,37 @@ test('project folders follow the name; a server has no project list', async () =
   await post('/api/projects', { id: id2, state: state() });
   await post('/api/p/' + id2 + '/name', { name: 'LOTS 2026 Finals' });
   assert.equal(fs.existsSync(path.join(DATA, 'projects', 'LOTS 2026 Finals-2', 'project.json')), true);
-  // on a server whoever can edit a project can delete it
-  assert.equal((await fetch(BASE + '/api/p/' + id, { method: 'DELETE' })).status, 200);
+  // on a server editors only take a project off their own list: the
+  // server's owner deletes it
+  assert.equal((await fetch(BASE + '/api/p/' + id, { method: 'DELETE' })).status, 403);
+  assert.equal((await (await fetch(BASE + '/api/p/' + id + '/meta')).json()).exists, true);
+});
+
+test('the server owner sees and deletes every project', async () => {
+  const id = 'ownerprojectabcdefg1';
+  await post('/api/projects', { id, state: state() });
+  await post('/api/p/' + id + '/password', { password: 'secret' });
+  // nothing without the owner's password
+  assert.equal((await fetch(BASE + '/api/admin/projects')).status, 401);
+  assert.equal((await fetch(BASE + '/api/admin/projects', { headers: { 'X-Admin-Token': 'nope' } })).status, 401);
+  assert.equal((await post('/api/admin/login', { password: 'wrong' })).status, 403);
+  const { token } = await (await post('/api/admin/login', { password: 'owner-pass' })).json();
+  assert.ok(token);
+  const list = (await (await fetch(BASE + '/api/admin/projects', { headers: { 'X-Admin-Token': token } })).json()).projects;
+  const mine = list.find((p) => p.id === id);
+  assert.ok(mine);
+  assert.equal(mine.hasPassword, true);
+  assert.ok(mine.size > 0);
+  assert.ok(mine.created > 0);
+  // every project, password or not
+  assert.ok(list.length >= 2);
+  const folder = path.join(DATA, 'projects', mine.name);
+  assert.equal(fs.existsSync(folder), true);
+  const del = await fetch(BASE + '/api/admin/projects/' + id, { method: 'DELETE', headers: { 'X-Admin-Token': token } });
+  assert.equal(del.status, 200);
   assert.equal((await (await fetch(BASE + '/api/p/' + id + '/meta')).json()).exists, false);
-  assert.equal(fs.existsSync(path.join(DATA, 'projects', 'LOTS 2026 Finals')), false);
+  assert.equal(fs.existsSync(folder), false);
+  assert.equal((await fetch(BASE + '/admin')).status, 200);
 });
 
 test('link info', async () => {

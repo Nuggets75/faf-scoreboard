@@ -329,9 +329,40 @@ export function list() {
         continue;
       }
     }
-    out.push({ id: p.id, name: p.name || 'Project', lastUsed: p.lastUsed || p.created || 0, hasPassword: !!p.pass });
+    out.push({ id: p.id, name: p.name || 'Project', created: p.created || 0, lastUsed: p.lastUsed || p.created || 0, hasPassword: !!p.pass });
   }
   return out.sort((a, b) => b.lastUsed - a.lastUsed);
+}
+
+// Every project with what it takes on disk, for the server's owner.
+export function details() {
+  return list().map((x) => {
+    let size = 0;
+    let files = 0;
+    const walk = (d) => {
+      let names = [];
+      try {
+        names = fs.readdirSync(d, { withFileTypes: true });
+      } catch (e) {
+        return;
+      }
+      for (const n of names) {
+        const f = path.join(d, n.name);
+        if (n.isDirectory()) walk(f);
+        else {
+          try {
+            size += fs.statSync(f).size;
+          } catch (e) {
+            // gone meanwhile
+          }
+          if (path.basename(d) === 'assets') files++;
+        }
+      }
+    };
+    walk(dir(x.id));
+    const p = loaded.get(x.id);
+    return Object.assign({}, x, { size, files, editors: p ? p.clients.size : 0, obs: p ? p.obs.size : 0 });
+  });
 }
 
 // Renames the project and its folder (the folder keeps its old name if

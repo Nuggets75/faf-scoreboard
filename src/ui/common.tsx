@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import type { Project } from '../sync/project';
 import type { ColorRef, Op, ParamKey, State } from '../model/types';
 import { Caret, Close, SyncIcon } from './icons';
@@ -9,10 +10,18 @@ export interface PickerRequest {
   key: string;                                // the same key again closes it
   anchorEl: HTMLElement;                      // the swatch it opened from
   value: ColorRef | null;
-  links?: { id: string; label: string }[];   // colour fields this colour may follow
+  links?: ColorLink[];                        // colour fields this colour may follow
   allowNone?: boolean;
   onPick: (v: ColorRef | null) => void;
   onCustom: () => void;                       // the pencil: type a code in the row's own field
+}
+
+// A colour field a colour can follow: for the element's own team, or for one
+// named team ("Team 2 - Color 1").
+export interface ColorLink {
+  key: string;
+  label: string;
+  ref: ColorRef;
 }
 
 export interface Ctx {
@@ -23,8 +32,13 @@ export interface Ctx {
   setLayoutId: (id: string) => void;
   openDetails: (elementId: string) => void;
   closeDetails: (elementId: string) => void;
+  // the selected elements; the last one picked is `selected`
+  selection: string[];
   selected: string | null;
   select: (id: string | null) => void;
+  // shift click: adds an element to the selection or takes it out again,
+  // without opening details
+  toggleSelect: (id: string) => void;
   // a click on an element: selects it and opens its details, or, when it is
   // the selected one already, deselects it and closes them
   toggleElement: (id: string) => void;
@@ -57,15 +71,22 @@ export function nextZ(): number {
 }
 const MODAL_Z = 100000;
 
-// A floating panel, dragged by its title bar. `raise` changing brings it to the top.
+// A floating panel, dragged by its title bar. `raise` changing brings it to
+// the top. Drawn straight into the page, so no panel it opens from can keep
+// it behind other windows.
 export function Window(props: {
   title: ReactNode; x: number; y: number; onMove?: (x: number, y: number) => void; onClose?: () => void;
   children: ReactNode; width?: number; modal?: boolean; head?: ReactNode; className?: string; testId?: string;
   raise?: number; onActivate?: () => void;
+  // dragged wider by its right edge (never narrower than `width`), up to `maxWidth`
+  maxWidth?: number;
 }) {
   const [pos, setPos] = useState({ x: props.x, y: props.y });
   const [z, setZ] = useState(() => nextZ());
+  const [width, setWidth] = useState(props.width);
   const drag = useRef<{ dx: number; dy: number } | null>(null);
+  const sizing = useRef<{ x: number; w: number } | null>(null);
+  useEffect(() => setWidth(props.width), [props.width]);
   useEffect(() => setPos({ x: props.x, y: props.y }), [props.x, props.y]);
   useEffect(() => {
     if (props.raise) setZ(nextZ());
@@ -83,9 +104,9 @@ export function Window(props: {
     if (drag.current && props.onMove) props.onMove(pos.x, pos.y);
     drag.current = null;
   }
-  return (
+  return createPortal(
     <div className={'window' + (props.modal ? ' modal' : '') + (props.className ? ' ' + props.className : '')}
-      style={{ left: pos.x, top: pos.y, width: props.width, zIndex: z + (props.modal ? MODAL_Z : 0) }} data-testid={props.testId}
+      style={{ left: pos.x, top: pos.y, width, zIndex: z + (props.modal ? MODAL_Z : 0) }} data-testid={props.testId}
       onPointerDownCapture={() => {
         setZ(nextZ());
         if (props.onActivate) props.onActivate();
@@ -96,7 +117,23 @@ export function Window(props: {
         {props.onClose && <button className="icon-btn win-close" onClick={props.onClose} title="Close"><Close /></button>}
       </div>
       <div className="win-body">{props.children}</div>
-    </div>
+      {props.maxWidth && props.width && (
+        <div className="win-resize" title="Drag to resize" data-testid="win-resize"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            sizing.current = { x: e.clientX, w: width || props.width || 0 };
+            (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+          }}
+          onPointerMove={(e) => {
+            const r = sizing.current;
+            if (r) setWidth(Math.max(props.width || 0, Math.min(props.maxWidth || 0, r.w + e.clientX - r.x)));
+          }}
+          onPointerUp={() => {
+            sizing.current = null;
+          }} />
+      )}
+    </div>,
+    document.body,
   );
 }
 
@@ -209,6 +246,50 @@ export function Select(props: { value: string; options: { value: string; label: 
       </select>
     </span>
   );
+}
+
+// Which foldable parts are folded (score sets and the CScore values in them),
+// kept in this browser per project: folding a score set and opening it again
+// finds its parts as they were, after a reload too.
+const foldMaps = new Map<string, Record<string, boolean>>();
+const foldListeners = new Set<() => void>();
+
+function foldMap(projectId: string): Record<string, boolean> {
+  let m = foldMaps.get(projectId);
+  if (!m) {
+    try {
+      m = JSON.parse(localStorage.getItem('fafsb-folded-' + projectId) || '{}') || {};
+    } catch (e) {
+      m = {};
+    }
+    foldMaps.set(projectId, m!);
+  }
+  return m!;
+}
+
+export function useFolded(projectId: string): [(key: string) => boolean, (key: string, folded: boolean) => void] {
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    const fn = () => redraw((x) => x + 1);
+    foldListeners.add(fn);
+    return () => {
+      foldListeners.delete(fn);
+    };
+  }, []);
+  const map = foldMap(projectId);
+  function set(key: string, folded: boolean) {
+    const next = { ...map };
+    if (folded) next[key] = true;
+    else delete next[key];
+    foldMaps.set(projectId, next);
+    try {
+      localStorage.setItem('fafsb-folded-' + projectId, JSON.stringify(next));
+    } catch (e) {
+      // not kept, fine
+    }
+    for (const fn of foldListeners) fn();
+  }
+  return [(key: string) => !!map[key], set];
 }
 
 export const PARAM_NAMES: Record<ParamKey, string> = {

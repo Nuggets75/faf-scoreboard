@@ -1,5 +1,7 @@
 // Line icons drawn to match the design mockup.
 import type { CSSProperties } from 'react';
+import resetPng from './img/reset.png';
+import syncPng from './img/sync.png';
 
 type P = { size?: number; style?: CSSProperties; className?: string };
 
@@ -33,26 +35,26 @@ export const Eraser = (p: P) => svg(p.size || 20, (
   </g>
 ), p);
 
-// The design's sync graphic: the arrow pointing down (top left) takes the
-// synced value, the arrow pointing up (bottom right) gives this one to all.
-export const SyncIcon = (p: P) => svg(p.size || 22, (
-  <g>
-    <g fill="none" stroke="currentColor" strokeWidth="3">
-      <path d="M18.1 8.5A7 7 0 0 0 5 12" />
-      <path d="M5.9 15.5A7 7 0 0 0 19 12" />
-    </g>
-    <g fill="currentColor">
-      <path d="M1.4 11.2h7.2L5 16.2z" />
-      <path d="M15.4 12.8h7.2L19 7.8z" />
-    </g>
-  </g>
-), p);
+// The design's own graphics (white on transparent), drawn in the text colour
+// at their own pixel size: the sync button's (the arrow pointing down takes
+// the synced value, the one pointing up gives this one to all) and the reset
+// view button's, intentionally alike.
+function graphic(url: string, w: number, h: number, p: P) {
+  const mask = 'url(' + url + ') center / 100% 100% no-repeat';
+  return <span className={'graphic' + (p.className ? ' ' + p.className : '')} aria-hidden="true"
+    style={{ width: w, height: h, WebkitMask: mask, mask, ...p.style }} />;
+}
 
-// The design's reset view graphic, intentionally like the sync graphic.
-export const ResetView = (p: P) => svg(p.size || 20, (
-  <g>
-    <path d="M10.8 18.6A7 7 0 1 0 5 11.4" fill="none" stroke="currentColor" strokeWidth="3" />
-    <path d="M1.4 10.8h7.2L5 15.8z" fill="currentColor" />
+export const SyncIcon = (p: P) => graphic(syncPng, 24, 18, p);
+
+export const ResetView = (p: P) => graphic(resetPng, 22, 20, p);
+
+// Shown / hidden: an open eye, or one struck through.
+export const Eye = ({ off, ...p }: P & { off?: boolean }) => svg(p.size || 18, (
+  <g fill="none" stroke="currentColor" strokeWidth="2">
+    <path d="M1.5 12S5.5 5 12 5s10.5 7 10.5 7-4 7-10.5 7S1.5 12 1.5 12z" />
+    <circle cx="12" cy="12" r="3.2" fill={off ? 'none' : 'currentColor'} />
+    {off && <path d="M3 21L21 3" strokeWidth="2.4" />}
   </g>
 ), p);
 

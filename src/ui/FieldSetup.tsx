@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import { addField, addTeam, deleteField, deleteTeam, placeField } from '../model/actions';
-import { fieldConsequences, fieldLabel, list, placedInLayout, plural, teamLabel, TYPE_LABEL } from '../model/model';
+import { addField, addTeam, deleteField, deleteTeam, placeField, renameField } from '../model/actions';
+import { fieldConsequences, fieldLabel, fieldTip, list, placedInLayout, plural, teamLabel, TYPE_LABEL } from '../model/model';
 import type { FieldDef, FieldType, Team } from '../model/types';
 import { useEditor, Window } from './common';
-import { Arrow, Caret, Eraser, Plus, Trash } from './icons';
+import { Arrow, Caret, Eraser, Pencil, Plus, Trash } from './icons';
 
 export function FieldSetup() {
   const ctx = useEditor();
@@ -34,25 +34,62 @@ export function FieldSetup() {
     ctx.select(r.id);
   }
 
+  // A field's name is the same for every team: it is renamed on the AText
+  // button or on the first team's button only.
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
+
+  function commitRename() {
+    if (!renaming) return;
+    const f = s.fields.byId[renaming.id];
+    const name = renaming.name.trim();
+    setRenaming(null);
+    if (!f || name === fieldLabel(f)) return;
+    if (name && fields.some((x) => x.id !== f.id && fieldLabel(x).toLowerCase() === name.toLowerCase())) {
+      ctx.toast('Another field is called ' + name + ' already', true);
+      return;
+    }
+    apply(renameField(f.id, name));
+  }
+
   function fieldButton(f: FieldDef, team?: Team) {
     const placeable = f.type !== 'color';
     const placed = placeable && placedInLayout(layout, f.id, team ? team.id : undefined);
     const red = eraser && hoverField === f.id;
+    const renamable = !eraser && (f.type === 'atext' || (!!team && !!teams.length && team.id === teams[0].id));
+    const key = f.id + (team ? team.id : '');
+    const testId = 'field-' + (team ? 't' + team.n + '-' : '') + TYPE_LABEL[f.type].toLowerCase() + f.n;
+    if (renaming && renaming.id === f.id && renamable) {
+      return (
+        <input key={key} className="in left field-name-in" autoFocus value={renaming.name} maxLength={40} data-testid="field-name"
+          placeholder={TYPE_LABEL[f.type] + ' ' + f.n} title="Empty: its own name again" onFocus={(e) => e.target.select()}
+          onChange={(e) => setRenaming({ id: f.id, name: e.target.value })} onBlur={commitRename}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') commitRename();
+            if (e.key === 'Escape') setRenaming(null);
+          }} />
+      );
+    }
+    const what = placeable ? 'Click: add ' + (team ? teamLabel(team) + ' - ' : '') + fieldLabel(f) + ' to the scoreboard' : 'A colour for tinting text and images';
     return (
-      <button key={f.id + (team ? team.id : '')} className={'btn field-btn' + (red ? ' danger-hover' : '')}
-        data-testid={'field-' + (team ? 't' + team.n + '-' : '') + TYPE_LABEL[f.type].toLowerCase() + f.n}
-        title={eraser ? 'Delete ' + fieldLabel(f) : placeable ? 'Add ' + (team ? teamLabel(team) + ' - ' : '') + fieldLabel(f) + ' to the scoreboard' : 'A colour for tinting text and images'}
-        style={!placeable ? { justifyContent: 'center', cursor: eraser ? 'crosshair' : 'default' } : undefined}
-        onMouseEnter={() => eraser && setHoverField(f.id)}
-        onMouseLeave={() => eraser && setHoverField(null)}
-        onClick={() => {
-          if (eraser) askDelete(f);
-          else if (placeable) place(f, team);
-        }}>
-        {fieldLabel(f)}
-        {placeable && <Arrow size={18} />}
-        {placed && <span className="dot" title="On the scoreboard in this layout" />}
-      </button>
+      <span key={key} className="field-cell">
+        <button className={'btn field-btn' + (red ? ' danger-hover' : '') + (renamable ? ' renamable' : '')} data-testid={testId}
+          title={fieldTip(f) + '\n' + (eraser ? 'Click: delete it' : what)}
+          style={!placeable ? { cursor: eraser ? 'crosshair' : 'default' } : undefined}
+          onMouseEnter={() => eraser && setHoverField(f.id)}
+          onMouseLeave={() => eraser && setHoverField(null)}
+          onClick={() => {
+            if (eraser) askDelete(f);
+            else if (placeable) place(f, team);
+          }}>
+          <span className="fname">{fieldLabel(f)}</span>
+          {placeable && <Arrow size={18} />}
+          {placed && <span className="dot" title="On the scoreboard in this layout" />}
+        </button>
+        {renamable && (
+          <button className="icon-btn rename" title={'Rename ' + fieldLabel(f) + (team ? ' (for every team)' : '')} data-testid={'rename-' + testId}
+            onClick={() => setRenaming({ id: f.id, name: fieldLabel(f) })}><Pencil size={13} /></button>
+        )}
+      </span>
     );
   }
 

@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
-import { cleanHexInput, FAF_COLORS, hexValue } from '../model/model';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { cleanHexInput, FAF_COLORS, hexValue, sameColorRef } from '../model/model';
 import type { ColorRef } from '../model/types';
 import { useEditor } from './common';
-import type { PickerRequest } from './common';
+import type { ColorLink, PickerRequest } from './common';
 import { Pencil } from './icons';
 
 // The 19 FAF player colours in a 4 x 5 grid; the 20th button, the pencil,
@@ -29,10 +29,16 @@ export function ColorPicker(props: { req: PickerRequest; onClose: () => void }) 
     };
   }, [req, onClose]);
 
-  const a = req.anchorEl.getBoundingClientRect();
-  const extra = (req.links && req.links.length) || req.allowNone ? 36 : 0;
-  const left = Math.min(window.innerWidth - 214, Math.max(4, a.left - 4));
-  const top = a.bottom + 216 + extra > window.innerHeight ? Math.max(4, a.top - 214 - extra) : a.bottom + 4;
+  // under the swatch, or above it when there is no room below (measured, as
+  // the colour field buttons take as many lines as they need)
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const a = req.anchorEl.getBoundingClientRect();
+    const h = ref.current ? ref.current.offsetHeight : 216;
+    const left = Math.min(window.innerWidth - 214, Math.max(4, a.left - 4));
+    const top = a.bottom + h + 6 > window.innerHeight ? Math.max(4, a.top - h - 4) : a.bottom + 4;
+    setPos({ left, top });
+  }, [req]);
 
   function pick(v: ColorRef | null) {
     req.onPick(v);
@@ -40,7 +46,7 @@ export function ColorPicker(props: { req: PickerRequest; onClose: () => void }) 
   }
 
   return (
-    <div className="picker" ref={ref} style={{ left, top }} data-testid="color-picker">
+    <div className="picker" ref={ref} style={pos ? { left: pos.left, top: pos.top } : { left: -9999, top: 0 }} data-testid="color-picker">
       <div className="grid">
         {FAF_COLORS.map((c) => (
           <button key={c.hex} className={'cell' + (current === c.hex ? ' on' : '')} style={{ background: c.hex }} title={c.name + ' ' + c.hex}
@@ -56,8 +62,9 @@ export function ColorPicker(props: { req: PickerRequest; onClose: () => void }) 
         <div className="links">
           {req.allowNone && <button className={!req.value ? 'on' : ''} onClick={() => pick(null)}>None</button>}
           {(req.links || []).map((l) => (
-            <button key={l.id} className={req.value && req.value.field === l.id ? 'on' : ''} title={'Use each team\'s ' + l.label}
-              onClick={() => pick({ field: l.id })}>{l.label}</button>
+            <button key={l.key} className={sameColorRef(req.value, l.ref) ? 'on' : ''}
+              title={l.ref.team ? 'Use ' + l.label : 'Use each team\'s ' + l.label}
+              onClick={() => pick(l.ref)}>{l.label}</button>
           ))}
         </div>
       ) : null}
@@ -69,14 +76,14 @@ export function ColorPicker(props: { req: PickerRequest; onClose: () => void }) 
 // to it can always be typed in. A colour that follows a colour field shows
 // that field's name until a code is typed over it.
 export function ColorControl(props: {
-  value: ColorRef | null; shown: string | null; links?: { id: string; label: string }[]; allowNone?: boolean;
+  value: ColorRef | null; shown: string | null; links?: ColorLink[]; allowNone?: boolean;
   onChange: (v: ColorRef | null) => void; testId?: string; pickerKey: string;
 }) {
   const { picker } = useEditor();
   const swatch = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const label = props.value && props.value.field
-    ? (props.links || []).find((l) => l.id === props.value!.field)?.label || 'Color'
+    ? (props.links || []).find((l) => sameColorRef(l.ref, props.value))?.label || 'Color'
     : props.value && props.value.hex ? props.value.hex.toUpperCase() : (props.allowNone ? 'None' : '#FFFFFF');
   const [text, setText] = useState(label);
   const [editing, setEditing] = useState(false);
@@ -105,7 +112,9 @@ export function ColorControl(props: {
             window.setTimeout(() => input.current && input.current.focus(), 0);
           },
         })} />
-      <input className="hex" ref={input} value={text} spellCheck={false} data-testid={props.testId ? props.testId + '-hex' : undefined}
+      <input className={'hex' + (props.value && props.value.field && !editing ? ' linked' : '')} ref={input} value={text} spellCheck={false} data-testid={props.testId ? props.testId + '-hex' : undefined}
+        title={props.value && props.value.field ? label : undefined}
+        style={props.value && props.value.field && !editing ? { width: Math.min(170, Math.max(92, label.length * 9 + 14)) } : undefined}
         onFocus={(e) => {
           setEditing(true);
           e.target.select();
